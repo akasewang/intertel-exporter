@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+data/browser-profile/
+data/raw/
+data/cache/
+data/checkpoints/
+data/screenshots/
+data/errors/
+output/*
+!output/.gitkeep
+config/selectors.json
+config/selectors.*.json.bak
+*.log
+.DS_Store

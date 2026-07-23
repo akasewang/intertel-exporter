@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "calibratedAt": null,
+  "currentChannel": [],
+  "conversationList": [],
+  "conversationCard": [],
+  "loadMoreConversations": [],
+  "conversationTitle": [],
+  "channelIndicator": [],
+  "messageHistory": [],
+  "messageRow": [],
+  "messageText": [],
+  "messageTimestamp": [],
+  "messageSender": [],
+  "attachment": [],
+  "conversationStatus": [],
+  "assignedAgent": [],
+  "team": [],
+  "labels": []
+}

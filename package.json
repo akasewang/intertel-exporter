@@ -1,0 +1,47 @@
+{
+  "name": "intertel-facebook-exporter",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "description": "Read-only local exporter for Facebook/Messenger conversations in Intertel Conversa",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "calibrate": "tsx src/cli.ts calibrate",
+    "login": "tsx src/cli.ts login",
+    "export:test": "tsx src/cli.ts export --limit 3 --headed",
+    "export": "tsx src/cli.ts export --resume",
+    "validate": "tsx src/cli.ts validate",
+    "retry-failed": "tsx src/cli.ts export --resume --retry-failed",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "dependencies": {
+    "commander": "^14.0.0",
+    "csv-stringify": "^6.6.0",
+    "dotenv": "^17.2.0",
+    "exceljs": "^4.4.0",
+    "pino": "^9.7.0",
+    "playwright": "^1.54.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.31.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.31.0",
+    "prettier": "^3.6.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.0",
+    "typescript-eslint": "^8.38.0",
+    "vitest": "^3.2.0"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1"
+    }
+  }
+}
