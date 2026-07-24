@@ -17,10 +17,22 @@ export async function detectOpenConversationChannel(
   discovery: DiscoveredConversation,
   selectors: SelectorConfig,
 ): Promise<ChannelClassification> {
+  const indicator = classifyChannel(
+    ...(await readVisibleChannelEvidence(
+      page,
+      selectors.channelIndicator,
+      selectors.conversationList,
+    )),
+  );
+  if (indicator !== 'unknown') return indicator;
+  const hint = classifyChannel(discovery.channelHint);
+  if (hint !== 'unknown') return hint;
   return classifyChannel(
-    discovery.channelHint,
-    ...(await readVisibleChannelEvidence(page, selectors.currentChannel)),
-    ...(await readVisibleChannelEvidence(page, selectors.channelIndicator)),
+    ...(await readVisibleChannelEvidence(
+      page,
+      selectors.currentChannel,
+      selectors.conversationList,
+    )),
   );
 }
 
@@ -66,7 +78,6 @@ export async function scrapeOpenConversation(
   onMessageProgress?: (messages: RawConversation['messages']) => Promise<void>,
   onMessageCycle?: (messages: RawConversation['messages']) => void,
 ): Promise<{ raw: RawConversation; duplicatesRemoved: number }> {
-  // Header, details and labels arrive together instead of one locator round trip per field.
   const { title, status, assignedAgent, team, labels } = await extractConversationMetadata(
     page,
     selectors,

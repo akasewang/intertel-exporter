@@ -30,10 +30,6 @@ const selectors: SelectorConfig = {
 const TOTAL_MESSAGES = 90;
 const WINDOW = 15;
 
-/**
- * A history that renders only a window of rows around the scroll position and drops the rest —
- * the shape that makes a "jump to the top" strategy lose everything in between.
- */
 const virtualizedHistory = `
 <section data-testid="history" style="height:200px;overflow-y:auto;position:relative">
   <div id="spacer" style="height:${TOTAL_MESSAGES * 40}px;position:relative"></div>
@@ -62,7 +58,7 @@ describe('virtualized panels', () => {
   beforeAll(async () => {
     browser = await chromium.launch({ headless: true });
   });
-  afterAll(async () => browser.close(), 30_000);
+  afterAll(async () => browser.close());
 
   it('collects every message when the history unmounts rows as it scrolls', async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
@@ -80,7 +76,6 @@ describe('virtualized panels', () => {
       200,
     );
 
-    // The fast path jumps to the top; the guard has to notice the unmounting and walk back.
     expect(result.messages).toHaveLength(TOTAL_MESSAGES);
     const ids = result.messages.map(({ message_id }) => message_id);
     expect(ids[0]).toBe('m-0');

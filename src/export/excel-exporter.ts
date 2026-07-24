@@ -4,10 +4,6 @@ import type { ErrorRecord, MessageRecord, RawConversation, RunSummary } from '..
 import { atomicWrite } from '../utils/files.js';
 import { conversationColumns, messageColumns } from './csv-exporter.js';
 
-/**
- * A deliberately flat palette. Colour marks meaning — a table header, a status, a problem — and
- * nothing else; there are no decorative washes behind data.
- */
 const theme = {
   ink: 'FF1A1A1A',
   inkSoft: 'FF6B7280',
@@ -26,17 +22,11 @@ const theme = {
   badSoft: 'FFFBEDED',
 } as const;
 
-/**
- * Calibri is Excel's own default: it exists in every installation and keeps the emoji fallback
- * chain intact. Naming a font the user may not have (Aptos, for example) makes Excel substitute
- * one, and the substitute frequently cannot render emoji or keycap sequences.
- */
 const FONT = 'Calibri';
 const MONO = 'Consolas';
 const BODY_SIZE = 11;
 
 const DATE_FORMAT = 'yyyy-mm-dd hh:mm';
-/** Excel measures width in default-font characters, so a date needs room beyond its 16 glyphs. */
 const DATE_WIDTH = 20;
 const MAX_WIDTH = 80;
 
@@ -82,7 +72,6 @@ function underline(argb: string = theme.ruleSoft): Partial<ExcelJS.Borders> {
   return { bottom: { style: 'hair', color: { argb } } };
 }
 
-/** Widths come from the real content so nothing renders as ####. */
 function fitColumns(sheet: ExcelJS.Worksheet, specs: ColumnSpec[]): void {
   specs.forEach((spec, index) => {
     const column = sheet.getColumn(index + 1);
@@ -103,14 +92,12 @@ function fitColumns(sheet: ExcelJS.Worksheet, specs: ColumnSpec[]): void {
       const firstLine = text.split('\n')[0] ?? '';
       widest = Math.max(widest, Math.min(MAX_WIDTH, firstLine.length));
     });
-    // Monospace runs wider than the default font Excel measures widths in.
     const padding = spec.mono ? 4 : 2;
     column.width = Math.min(MAX_WIDTH, Math.max(spec.minWidth ?? 9, widest + padding));
   });
 }
 
 function writeHeader(sheet: ExcelJS.Worksheet, specs: ColumnSpec[]): void {
-  // Declared widths apply immediately; fitColumns later refines the ones left to the content.
   sheet.columns = specs.map(({ key, width }) => (width ? { key, width } : { key }));
   const row = sheet.getRow(1);
   specs.forEach((spec, index) => {
@@ -161,7 +148,7 @@ function roleColor(role: string | undefined): string {
 }
 
 function shortDate(value: string | null): string {
-  if (!value) return '—';
+  if (!value) return '-';
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed)) return value;
   return new Date(parsed).toISOString().slice(0, 16).replace('T', ' ');
@@ -172,10 +159,6 @@ function estimatedLines(text: string, charactersPerLine: number): number {
     .split('\n')
     .reduce((total, part) => total + Math.max(1, Math.ceil(part.length / charactersPerLine)), 0);
 }
-
-/* --------------------------------------------------------------------------------------------
- * Run Summary — a typographic cover sheet, no colour blocks
- * ------------------------------------------------------------------------------------------ */
 
 function addRunSummary(
   workbook: ExcelJS.Workbook,
@@ -193,7 +176,7 @@ function addRunSummary(
   let row = 2;
 
   const title = sheet.getCell(row, 2);
-  title.value = 'Intertel Facebook Export';
+  title.value = 'Intertel Export';
   title.font = { name: FONT, size: 18, bold: true, color: { argb: theme.ink } };
   sheet.getRow(row).height = 26;
   row += 1;
@@ -206,8 +189,8 @@ function addRunSummary(
 
   const verdict = sheet.getCell(row, 2);
   verdict.value = complete
-    ? 'COMPLETE — every discovered Facebook conversation was exported and verified'
-    : 'INCOMPLETE — the evidence below does not prove a full export';
+    ? 'COMPLETE - every discovered conversation was exported and verified'
+    : 'INCOMPLETE - the evidence below does not prove a full export';
   verdict.font = {
     name: FONT,
     size: 12,
@@ -258,8 +241,6 @@ function addRunSummary(
   metric('Conversations discovered', summary.conversations_discovered);
   metric('Partial', summary.conversations_partial, summary.conversations_partial ? theme.warn : '');
   metric('Failed', summary.conversations_failed, summary.conversations_failed ? theme.bad : '');
-  metric('Skipped — WhatsApp', summary.conversations_skipped_whatsapp);
-  metric('Skipped — unverified channel', summary.conversations_skipped_unverified);
   metric('Duplicate messages removed', summary.duplicate_messages_removed);
   metric('Errors recorded', errors.length, errors.length ? theme.bad : '');
   row += 1;
@@ -310,10 +291,6 @@ function addRunSummary(
   sheet.pageSetup = { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 }
 
-/* --------------------------------------------------------------------------------------------
- * Conversation View — the readable transcript
- * ------------------------------------------------------------------------------------------ */
-
 const conversationViewColumns: ColumnSpec[] = [
   { key: 'message_index', header: '#', width: 5, align: 'right', mono: true },
   { key: 'timestamp', header: 'Time', width: DATE_WIDTH, format: DATE_FORMAT },
@@ -329,7 +306,6 @@ function addConversationView(workbook: ExcelJS.Workbook, records: RawConversatio
     properties: { tabColor: { argb: theme.agent }, outlineLevelRow: 1 },
   });
   writeHeader(sheet, conversationViewColumns);
-  // Filtering would hide the band a message belongs to; the collapsible groups replace it.
   delete sheet.autoFilter;
   const lastColumn = conversationViewColumns.length;
 
@@ -396,7 +372,6 @@ function addConversationView(workbook: ExcelJS.Workbook, records: RawConversatio
         if (spec.format) cell.numFmt = spec.format;
         cell.border = underline();
       });
-      // The speaker is the only coloured thing on the row; the message keeps a plain background.
       const roleCell = row.getCell(3);
       roleCell.font = {
         name: FONT,
@@ -429,10 +404,6 @@ function addConversationView(workbook: ExcelJS.Workbook, records: RawConversatio
     sheet.addRow([]).height = 6;
   }
 }
-
-/* --------------------------------------------------------------------------------------------
- * Data sheets
- * ------------------------------------------------------------------------------------------ */
 
 function specFor(key: string): ColumnSpec {
   const header = titleCase(key);
@@ -469,7 +440,6 @@ function addTabularSheet<TRow extends Record<string, unknown>>(
   return { sheet, specs };
 }
 
-/** Colours only the status cell itself, so the rest of the row stays plain. */
 function paintStatusColumn(sheet: ExcelJS.Worksheet, columns: string[], columnKey: string): void {
   const index = columns.indexOf(columnKey);
   if (index === -1) return;
@@ -479,7 +449,7 @@ function paintStatusColumn(sheet: ExcelJS.Worksheet, columns: string[], columnKe
     const palette =
       value === 'failed' || value === 'false'
         ? { text: theme.bad, background: theme.badSoft }
-        : value === 'partial' || value.startsWith('skipped') || value === 'warning'
+        : value === 'partial' || value === 'skipped' || value === 'warning'
           ? { text: theme.warn, background: theme.warnSoft }
           : value === 'completed' || value === 'true'
             ? { text: theme.good, background: theme.goodSoft }
@@ -498,13 +468,12 @@ export async function exportExcel(
   summary: RunSummary,
 ): Promise<void> {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Intertel Facebook Exporter';
+  workbook.creator = 'Intertel Exporter';
   workbook.created = new Date();
 
   addRunSummary(workbook, records, errors, summary);
   addConversationView(workbook, records);
 
-  // The transcript blob is a wall of text in a grid, so it sits in the last column.
   const conversationSheetColumns = [
     ...conversationColumns.filter((column) => column !== 'conversation_chat'),
     'conversation_chat',
@@ -541,7 +510,7 @@ export async function exportExcel(
 
   const buffer = await workbook.xlsx.writeBuffer();
   await atomicWrite(
-    path.join(outputDirectory, 'intertel-facebook-export.xlsx'),
+    path.join(outputDirectory, 'intertel-export.xlsx'),
     new Uint8Array(buffer),
     false,
     true,

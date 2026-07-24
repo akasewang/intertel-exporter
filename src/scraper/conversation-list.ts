@@ -3,7 +3,13 @@ import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import type { DiscoveredConversation, SelectorConfig } from '../types.js';
 import { firstWorkingLocator, requireLocator } from '../calibration/selector-validator.js';
-import { extractConversationCards, findConversationRow } from './dom-extract.js';
+import {
+  clearConversationRowTarget,
+  extractConversationCards,
+  findConversationRow,
+  ROW_TARGET_SELECTOR,
+  type ConversationRowMatch,
+} from './dom-extract.js';
 import { fallbackConversationId, sha256 } from '../utils/hash.js';
 import { nowIso } from '../utils/time.js';
 import {
@@ -15,10 +21,6 @@ import {
   waitForDomStability,
 } from './scroll-controller.js';
 
-/**
- * Reads every visible conversation row in a single page evaluate. Resolving a locator per field
- * per row made a full list pass cost seconds; this keeps it to one round trip per cycle.
- */
 async function visibleCards(
   page: Page,
   list: Locator,
@@ -39,6 +41,8 @@ async function visibleCards(
         'visible-metadata-hash': sha256(card.visibleMetadata),
       },
       contactName: card.contactName,
+      previewText: card.previewText,
+      occurrence: card.occurrence,
       channelHint: card.channelHint,
     };
     const stableId =
@@ -58,7 +62,7 @@ async function visibleCards(
   });
 }
 
-export async function clickLoadMoreConversations(
+async function clickLoadMoreConversations(
   page: Page,
   list: Locator,
   selectors: SelectorConfig,
@@ -120,8 +124,6 @@ export async function discoverConversations(
       discovered.set(record.id, record);
       currentIds.add(record.id);
     }
-    // A list that only appends rows can be walked by jumping to the bottom; one that unmounts
-    // them as it scrolls has to be stepped through a screen at a time.
     if (keepsRenderedRows && previousVisibleIds.size > 0) {
       for (const id of previousVisibleIds) {
         if (!currentIds.has(id)) {
@@ -132,7 +134,6 @@ export async function discoverConversations(
       }
     }
     previousVisibleIds = currentIds;
-    // The jump passed over rows this list does not keep rendered; resume from where it started.
     if (!keepsRenderedRows && positionBeforeJump !== null) {
       await scrollTo(list, positionBeforeJump);
       await waitForDomStability(list, config.DELAY_AFTER_SCROLL_MS);
@@ -218,11 +219,6 @@ export async function discoverConversations(
   return result;
 }
 
-/**
- * Waits for the opened conversation to render instead of sleeping for a fixed budget. The message
- * panel is watched for changes, so a fast application costs one quiet window and a slow one still
- * gets the full navigation budget.
- */
 async function settleAfterOpening(
   page: Page,
   selectors: SelectorConfig,
@@ -240,16 +236,13 @@ async function settleAfterOpening(
   );
 }
 
-/**
- * Opens the conversation and returns the row that was clicked so callers can point at it on
- * screen. Null means the conversation was reached through its direct link instead of a row.
- */
 export async function openDiscoveredConversation(
   page: Page,
   target: DiscoveredConversation,
   selectors: SelectorConfig,
   config: AppConfig,
   maximumScrolls: number,
+  logger?: Logger,
 ): Promise<Locator | null> {
   if (target.href) {
     const direct = page.locator(`a[href=${JSON.stringify(target.href)}]`).first();
@@ -263,27 +256,43 @@ export async function openDiscoveredConversation(
     await requireLocator(page, selectors.conversationList, 'conversation list')
   ).first();
 
-  // Rows discovered earlier are usually still rendered, so look before scrolling anywhere. Going
-  // back to the top of the list for every conversation made the run cost grow with its position,
-  // and matching by identity in the page avoids reading every row just to find one.
-  const rendered = await findConversationRow(page, selectors, target);
-  if (rendered) {
-    const row = list.locator(rendered.selector).filter({ visible: true }).nth(rendered.index);
-    await row.click();
+  const openMatchedRow = async (match: ConversationRowMatch): Promise<Locator | null> => {
+    if (match.score < 100) {
+      logger?.debug(
+        { conversationId: target.id, matchedBy: match.basis, confidence: match.score },
+        'Relocated the conversation row without a stable identifier',
+      );
+    }
+    const row = page.locator(ROW_TARGET_SELECTOR).first();
+    try {
+      await row.click({ timeout: config.DELAY_AFTER_NAVIGATION_MS + 2_000 });
+    } catch {
+      await clearConversationRowTarget(page);
+      return null;
+    }
     await settleAfterOpening(page, selectors, config);
     return row;
+  };
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rendered = await findConversationRow(page, selectors, target);
+    if (!rendered) break;
+    const opened = await openMatchedRow(rendered);
+    if (opened) return opened;
+    logger?.debug(
+      { conversationId: target.id, attempt: attempt + 1 },
+      'The conversation row was re-rendered before it could be opened; locating it again',
+    );
   }
 
   await scrollTo(list, 0);
+  await waitForDomStability(list, config.DELAY_AFTER_SCROLL_MS);
   let loadMoreNoGrowthCycles = 0;
   for (let cycle = 0; cycle < maximumScrolls; cycle += 1) {
-    const entries = await visibleCards(page, list, selectors);
-    for (const entry of entries) {
-      if (entry.record.id === target.id) {
-        await entry.locator.click();
-        await settleAfterOpening(page, selectors, config);
-        return entry.locator;
-      }
+    const match = await findConversationRow(page, selectors, target);
+    if (match) {
+      const opened = await openMatchedRow(match);
+      if (opened) return opened;
     }
     const before = await scrollMetrics(list);
     await scrollDown(list);
@@ -293,16 +302,15 @@ export async function openDiscoveredConversation(
       const loadedMore = await clickLoadMoreConversations(page, list, selectors, config);
       if (!loadedMore) break;
       await waitForDomStability(list, config.DELAY_AFTER_SCROLL_MS);
-      const entriesAfterLoad = await visibleCards(page, list, selectors);
       const afterLoad = await scrollMetrics(list);
-      const grew =
-        entriesAfterLoad.some(
-          ({ record }) =>
-            !entries.some(({ record: beforeRecord }) => beforeRecord.id === record.id),
-        ) || afterLoad.scrollHeight > after.scrollHeight + 1;
-      loadMoreNoGrowthCycles = grew ? 0 : loadMoreNoGrowthCycles + 1;
+      loadMoreNoGrowthCycles =
+        afterLoad.scrollHeight > after.scrollHeight + 1 ? 0 : loadMoreNoGrowthCycles + 1;
       if (loadMoreNoGrowthCycles >= 3) break;
     }
   }
-  throw new Error(`Could not relocate discovered conversation ${target.id}.`);
+  throw new Error(
+    `Could not relocate conversation ${target.id}${
+      target.contactName ? ` (${target.contactName})` : ''
+    } in the conversation list. It may have moved out of the list or been reassigned while the export was running.`,
+  );
 }

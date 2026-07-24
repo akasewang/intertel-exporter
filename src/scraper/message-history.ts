@@ -8,7 +8,6 @@ import { buildMessageRecord, deduplicateMessages } from './message-parser.js';
 import { scrollTo, waitForDomStability } from './scroll-controller.js';
 
 const PROGRESS_SAVE_INTERVAL_MS = 3_000;
-/** How long one cycle may wait for the panel to settle before giving up on it. */
 const HISTORY_SETTLE_CEILING_MS = 4_000;
 
 const TEMPORARY_ERROR_PATTERN =
@@ -35,7 +34,6 @@ export async function loadCompleteMessageHistory(
   logger: Logger,
   maximumScrolls: number,
   onProgress?: (messages: MessageRecord[]) => Promise<void>,
-  /** Fires every cycle with what has been captured so far; used for the live view, never for I/O. */
   onCycle?: (messages: MessageRecord[]) => void,
 ): Promise<HistoryResult> {
   const history = (await requireLocator(page, selectors.messageHistory, 'message history')).first();
@@ -58,8 +56,6 @@ export async function loadCompleteMessageHistory(
   let positionBeforeJump: number | null = null;
 
   for (; cycles < maximumScrolls; cycles += 1) {
-    // Scroll, settle and read in one round trip. Rows already captured come back as bare ids, so
-    // a long history stops re-sending text the scraper already holds.
     const cycle = await advanceHistoryCycle(page, selectors, {
       scroll: scrollMode,
       quietMs: config.DELAY_AFTER_SCROLL_MS,
@@ -118,8 +114,6 @@ export async function loadCompleteMessageHistory(
     const oldest = visible[0]?.message_id ?? '';
     const currentCollectedSize = collected.size;
     onCycle?.(orderedIds.map((id) => collected.get(id)!));
-    // The crash-safety snapshot is throttled: rewriting the growing record on every cycle cost
-    // more than the scrape itself on long histories.
     if (
       onProgress &&
       currentCollectedSize > lastSavedSize &&
@@ -129,10 +123,6 @@ export async function loadCompleteMessageHistory(
       lastSavedSize = currentCollectedSize;
       lastSavedAt = Date.now();
     }
-    // A list that only appends older messages keeps everything it has already rendered. When that
-    // holds, jumping straight to the top triggers the next load immediately instead of spending a
-    // cycle per screen re-reading rows we already have. A virtualized list drops rows as it
-    // scrolls, and there the conservative step is the only safe option.
     const currentIds = new Set(visible.map(({ message_id }) => message_id));
     if (keepsRenderedRows && previousVisibleIds.size > 0) {
       for (const id of previousVisibleIds) {
@@ -145,8 +135,6 @@ export async function loadCompleteMessageHistory(
     }
     previousVisibleIds = currentIds;
 
-    // The jump skipped over rows this list does not keep rendered. Go back to where the jump
-    // started and walk the rest a screen at a time so nothing between is missed.
     if (!keepsRenderedRows && positionBeforeJump !== null) {
       await scrollTo(history, positionBeforeJump);
       await waitForDomStability(history, config.DELAY_AFTER_SCROLL_MS);

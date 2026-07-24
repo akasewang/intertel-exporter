@@ -24,7 +24,7 @@ export async function exportJsonl(
     }),
   );
   await atomicWrite(
-    path.join(outputDirectory, 'intertel-facebook-rag.jsonl'),
+    path.join(outputDirectory, 'intertel-rag.jsonl'),
     lines.length ? `${lines.join('\n')}\n` : '',
     false,
     true,

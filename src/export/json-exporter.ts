@@ -9,7 +9,7 @@ export async function exportJson(
 ): Promise<void> {
   await Promise.all([
     atomicWriteJson(
-      path.join(outputDirectory, 'intertel-facebook-raw.json'),
+      path.join(outputDirectory, 'intertel-raw.json'),
       {
         exported_at: new Date().toISOString(),
         conversations: rawRecords,
@@ -17,11 +17,6 @@ export async function exportJson(
       false,
       true,
     ),
-    atomicWriteJson(
-      path.join(outputDirectory, 'intertel-facebook-run-summary.json'),
-      summary,
-      false,
-      true,
-    ),
+    atomicWriteJson(path.join(outputDirectory, 'intertel-run-summary.json'), summary, false, true),
   ]);
 }

@@ -11,7 +11,7 @@ export interface ManagedBrowser {
 
 type PersistentContextOptions = NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>;
 
-export function persistentContextOptions(headed: boolean): PersistentContextOptions {
+function persistentContextOptions(headed: boolean): PersistentContextOptions {
   return {
     headless: !headed,
     viewport: headed ? null : { width: 1440, height: 1000 },

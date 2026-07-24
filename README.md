@@ -1,8 +1,8 @@
-<h1 align="center">Intertel Conversa · Facebook Chat Exporter</h1>
+<h1 align="center">Intertel Conversa · Exporter</h1>
 
 <p align="center">
-  A local, read-only Playwright application that exports Facebook and Messenger conversations from
-  Intertel Conversa to Excel, CSV, JSON and JSONL — preserving each chat exactly as displayed.
+  A local, read-only Playwright application that exports conversations from
+  Intertel Conversa to Excel, CSV, JSON and JSONL - preserving each chat exactly as displayed.
 </p>
 
 <p align="center">
@@ -36,18 +36,23 @@ later run reads the interface through those selectors.
 
 ```mermaid
 flowchart LR
-  L["login<br/>sign in by hand"] --> PROF[("browser profile<br/>data/browser-profile")]
-  C["calibrate<br/>click each region"] --> SEL[("selectors.json<br/>config")]
+  classDef action fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
+  classDef data fill:#B45309,stroke:#854008,stroke-width:2px,color:white,rx:5px,ry:5px
+  classDef output fill:#3178C6,stroke:#265c96,stroke-width:2px,color:white,rx:5px,ry:5px
 
-  PROF --> E["export"]
+  L("login\n(sign in by hand)"):::action --> PROF[("browser profile\n(data/browser-profile)")]:::data
+  C("calibrate\n(click each region)"):::action --> SEL[("selectors.json\n(config)")]:::data
+
+  PROF --> E("export"):::action
   SEL --> E
 
-  E --> RAW[("raw records<br/>data/raw")]
-  E --> CP[("checkpoint<br/>data/checkpoints")]
-  RAW --> FILES[["xlsx · csv · json · jsonl<br/>output"]]
+  E --> RAW[("raw records\n(data/raw)")]:::data
+  E --> CP[("checkpoint\n(data/checkpoints)")]:::data
+
+  RAW --> FILES[["xlsx, csv, json, jsonl\n(output)"]]:::output
   CP --> FILES
 
-  RAW --> V["validate<br/>re-check any time"]
+  RAW --> V("validate\n(re-check any time)"):::action
   CP --> V
   V --> FILES
 ```
@@ -56,31 +61,36 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  START(["npm run export"]) --> PRE["Pre-flight checks<br/>session valid · calibrated regions visible · section is Facebook"]
-  PRE --> DISCOVER["Discover conversations<br/>walk the list, one page call per scroll cycle"]
-  DISCOVER --> QUEUE[["Work queue"]]
+  classDef start fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
+  classDef process fill:#f3f4f6,stroke:#d1d5db,stroke-width:2px,color:#374151
+  classDef condition fill:#B45309,stroke:#854008,stroke-width:2px,color:white
+  classDef endpoint fill:#3178C6,stroke:#265c96,stroke-width:2px,color:white,rx:5px,ry:5px
 
-  subgraph worker["Each worker tab — one per --concurrency, same session"]
+  START(["npm run export"]):::start --> PRE["Pre-flight checks\n(session valid, calibrated regions visible)"]:::process
+  PRE --> DISCOVER["Discover conversations\n(walk the list, one page call per scroll cycle)"]:::process
+  DISCOVER --> QUEUE[["Work queue"]]:::process
+
+  subgraph worker["Each worker tab - one per --concurrency, same session"]
     direction TB
-    OPEN["Open the conversation"] --> CHECK{"Channel"}
-    CHECK -- "WhatsApp or unverified" --> SKIP["Skip and record why"]
-    CHECK -- Facebook --> WALK["Walk the history to the top"]
-    WALK --> SAVE["Save the record<br/>mark the checkpoint"]
+    OPEN["Open the conversation\n(detect and record its channel)"]:::process --> WALK["Walk the history to the top"]:::process
+    WALK --> OK{"Scraped cleanly?"}:::condition
+    OK -- "yes" --> SAVE["Save the record\n(mark the checkpoint)"]:::process
+    OK -- "no" --> SKIP["Record the failure\n(mark it for retry)"]:::process
   end
 
   QUEUE --> OPEN
   SKIP --> QUEUE
   SAVE --> QUEUE
-  QUEUE -- "queue empty" --> WRITE["Write xlsx · csv · json · jsonl"]
-  WRITE --> VERDICT{"Completeness proven?"}
-  VERDICT -- yes --> DONE(["complete"])
-  VERDICT -- no --> PARTIAL(["incomplete · see the Errors sheet"])
+  QUEUE -- "queue empty" --> WRITE["Write xlsx, csv, json, jsonl"]:::process
+  WRITE --> VERDICT{"Completeness proven?"}:::condition
+  VERDICT -- "yes" --> DONE(["complete"]):::endpoint
+  VERDICT -- "no" --> PARTIAL(["incomplete - see the Errors sheet"]):::endpoint
 ```
 
 ### One scroll cycle
 
-Reading a conversation is where the time goes, so a whole cycle — scroll, wait for the panel to
-settle, read every row — happens in a **single** call into the page. Messages already captured come
+Reading a conversation is where the time goes, so a whole cycle - scroll, wait for the panel to
+settle, read every row - happens in a **single** call into the page. Messages already captured come
 back as bare ids instead of their text, so a long chat stops re-sending what the scraper holds.
 
 ```mermaid
@@ -118,12 +128,14 @@ sequenceDiagram
 ## Safety boundary
 
 The exporter uses your normal authenticated browser session and only reads the conversation UI. It
-**does not** send messages, change statuses, assign conversations, alter labels, archive data,
-bypass authentication, or access WhatsApp intentionally.
+**does not** send messages, change statuses, assign conversations, alter labels, archive data, or
+bypass authentication.
 
-- A Facebook/Messenger channel check runs before discovery **and again for every conversation**.
-- WhatsApp is always skipped; an unverified channel is skipped unless you pass
-  `--include-unverified`.
+- It exports whatever the calibrated conversation list contains, whichever channel that is. Each
+  conversation's channel is detected and recorded on the record, but it is **not** a filter, so
+  calibrate against the section you actually want to export. Facebook, Messenger, WhatsApp,
+  Instagram, Telegram, SMS, email and web chat are recognised by name; anything else is exported
+  just the same and recorded as `unknown`.
 - The only thing written into the page is the exporter's own guidance panel and temporary outlines
   around the element you are calibrating or the conversation being exported. Those styles are
   restored as soon as the step or the run moves on.
@@ -134,7 +146,7 @@ bypass authentication, or access WhatsApp intentionally.
 
 ## Getting started
 
-**Prerequisites** — Node.js 20+, npm, and permission to access and export the client data.
+**Prerequisites** - Node.js 20+, npm, and permission to access and export the client data.
 
 ```powershell
 npm install
@@ -146,9 +158,11 @@ Review `.env` before running, then work through the four steps below.
 
 ```mermaid
 flowchart LR
-  A["1 · npm run login<br/>sign in by hand"] --> B["2 · npm run calibrate<br/>click each region"]
-  B --> C["3 · npm run export:test<br/>three conversations"]
-  C --> D["4 · npm run export<br/>the full run"]
+  classDef step fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
+
+  A("1 - npm run login\n(sign in by hand)"):::step --> B("2 - npm run calibrate\n(click each region)"):::step
+  B --> C("3 - npm run export:test\n(three conversations)"):::step
+  C --> D("4 - npm run export\n(the full run)"):::step
 ```
 
 ### 1. Sign in
@@ -157,7 +171,7 @@ flowchart LR
 npm run login
 ```
 
-A dedicated headed Chromium profile opens at your `INTERTEL_URL`. Sign in manually in the browser —
+A dedicated headed Chromium profile opens at your `INTERTEL_URL`. Sign in manually in the browser -
 never type the password into the terminal. A **Sign in to Intertel** card appears in the corner and
 follows you across page reloads; when the authenticated application is visible, click **Save session
 and continue**. The reusable profile stays in `data/browser-profile/`. Run this again whenever the
@@ -238,7 +252,6 @@ while the history is being walked, so an interrupted run resumes with the same c
 | `--resume`                           | on in `npm run export` | Continue from the checkpoint                             |
 | `--force`                            | off                    | Rescrape conversations already completed                 |
 | `--retry-failed`                     | off                    | Only previously failed or partial conversations          |
-| `--include-unverified`               | off                    | Include conversations whose channel cannot be proven     |
 | `--download-attachments`             | off                    | Save files under `output/attachments/{conversation_id}/` |
 | `--max-list-scrolls <n>`             | `MAX_LIST_SCROLLS`     | Discovery guard                                          |
 | `--max-message-scrolls <n>`          | `MAX_MESSAGE_SCROLLS`  | Per-conversation history guard                           |
@@ -272,7 +285,7 @@ Headed exports show a live panel in the Chromium window:
 
 - a segmented meter and conversation count, readable at a glance
 - completed / partial / failed / skipped counters
-- **Capturing** — the messages being read out of the open conversation, newest last, colour-coded by
+- **Capturing** - the messages being read out of the open conversation, newest last, colour-coded by
   speaker
 - the workbook line: which file was written, how many conversations and message rows it holds, and
   when it was last saved
@@ -312,8 +325,8 @@ Concurrency is **off by default** because more tabs means more load on Intertel 
 of tripping its rate limiting, which pauses the run and costs the time back. Three is a sensible
 ceiling for everyday use; six is the maximum accepted.
 
-Every extra tab must prove it is on the calibrated Facebook inbox before it is used. A tab that
-cannot is closed and the run continues with fewer — fewer workers is merely slower, whereas a tab on
+Every extra tab must prove it is on the calibrated inbox before it is used. A tab that
+cannot is closed and the run continues with fewer - fewer workers is merely slower, whereas a tab on
 the wrong section would produce wrong data. Records are written per conversation and the checkpoint
 serialises its writes, so a parallel run resumes exactly like a serial one.
 
@@ -323,22 +336,22 @@ serialises its writes, so a parallel run resumes exactly like a serial one.
 
 The default destination is `output/`.
 
-| File                                  | Contents                                        |
-| ------------------------------------- | ----------------------------------------------- |
-| `intertel-facebook-export.xlsx`       | The workbook — see below                        |
-| `intertel-facebook-conversations.csv` | One row per conversation                        |
-| `intertel-facebook-messages.csv`      | One row per message                             |
-| `intertel-facebook-raw.json`          | Structured chat backup                          |
-| `intertel-facebook-rag.jsonl`         | One retrieval-friendly record per conversation  |
-| `intertel-facebook-errors.csv`        | Failed, skipped, partial and unverified records |
-| `intertel-facebook-run-summary.json`  | Machine-readable counts and completeness result |
+| File                         | Contents                                        |
+| ---------------------------- | ----------------------------------------------- |
+| `intertel-export.xlsx`       | The workbook - see below                        |
+| `intertel-conversations.csv` | One row per conversation                        |
+| `intertel-messages.csv`      | One row per message                             |
+| `intertel-raw.json`          | Structured chat backup                          |
+| `intertel-rag.jsonl`         | One retrieval-friendly record per conversation  |
+| `intertel-errors.csv`        | Failed, partial and warning records             |
+| `intertel-run-summary.json`  | Machine-readable counts and completeness result |
 
-The workbook opens on a **Run Summary** cover sheet — the completeness verdict, the figures,
-warnings and a guide to the other sheets — followed by:
+The workbook opens on a **Run Summary** cover sheet - the completeness verdict, the figures,
+warnings and a guide to the other sheets - followed by:
 
-- **Conversation View** — a readable transcript where each conversation is a labelled band you can
+- **Conversation View** - a readable transcript where each conversation is a labelled band you can
   collapse, with the speaker colour-coded per message
-- **Conversations**, **Messages**, **Errors** — grids with frozen headers, filters, real date cells
+- **Conversations**, **Messages**, **Errors** - grids with frozen headers, filters, real date cells
   and colour-coded status columns
 
 It stays on Calibri so emoji and keycap digits render, and colour marks state only: a header, a
@@ -355,28 +368,28 @@ File generation is not proof that every conversation was exported. The run repor
 when **all** of these hold:
 
 - the conversation list reached a stable end rather than a scroll guard
-- every discovered eligible Facebook/Messenger conversation was processed
+- every discovered eligible conversation was processed
 - none failed or remained partial
 - no message-history scroll guard was reached
 
-Check `intertel-facebook-run-summary.json`, the Run Summary worksheet and
-`intertel-facebook-errors.csv`. A status of `incomplete` is intentional whenever the evidence is
+Check `intertel-run-summary.json`, the Run Summary worksheet and
+`intertel-errors.csv`. A status of `incomplete` is intentional whenever the evidence is
 insufficient.
 
 ---
 
 ## Troubleshooting
 
-| Symptom                                | What to do                                                                                                                             |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Expired session                        | Run `npm run login`, sign in, retry                                                                                                    |
-| Missing or stale selectors             | Open a representative Facebook conversation and rerun `npm run calibrate`; UI changes commonly require recalibration                   |
-| Run stops on "Open the Facebook inbox" | The calibrated regions are not on screen — open the Facebook section and one conversation, then click **Re-check and start export**    |
-| Empty output                           | Confirm you started in Facebook/Messenger, a conversation was open during calibration, and the list panel actually holds visible cards |
-| Conversation list never finishes       | Raise `MAX_LIST_SCROLLS`, but inspect the summary — hitting the guard is always reported as incomplete                                 |
-| Long history comes back partial        | Raise `MAX_MESSAGE_SCROLLS`, then `npm run retry-failed`                                                                               |
-| Rate limits or an unstable UI          | Drop to `--concurrency 1`, use headed mode, and raise the `DELAY_*` ceilings                                                           |
-| Excel shows `#####`                    | The column is narrower than its date — widen it; the exporter sizes columns from content                                               |
+| Symptom                                    | What to do                                                                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Expired session                            | Run `npm run login`, sign in, retry                                                                                                     |
+| Missing or stale selectors                 | Open a representative conversation and rerun `npm run calibrate`; UI changes commonly require recalibration                             |
+| Run stops on "Open the conversation inbox" | The calibrated regions are not on screen - open the desired section and one conversation, then click **Re-check and start export**      |
+| Empty output                               | Confirm you started in the correct section, a conversation was open during calibration, and the list panel actually holds visible cards |
+| Conversation list never finishes           | Raise `MAX_LIST_SCROLLS`, but inspect the summary - hitting the guard is always reported as incomplete                                  |
+| Long history comes back partial            | Raise `MAX_MESSAGE_SCROLLS`, then `npm run retry-failed`                                                                                |
+| Rate limits or an unstable UI              | Drop to `--concurrency 1`, use headed mode, and raise the `DELAY_*` ceilings                                                            |
+| Excel shows `#####`                        | The column is narrower than its date - widen it; the exporter sizes columns from content                                                |
 
 ---
 
@@ -388,7 +401,8 @@ npm run lint
 npm test
 ```
 
-The suite drives a local Playwright Chromium against fixture HTML — no Intertel account and no
-customer data are involved. It covers the calibration picker and panel, the DOM extractors, the
-virtualized-panel guards, checkpoint resume under parallel writes, every exporter, and the run
-progress model.
+The suite is deliberately small and aimed at silent data loss, the failure an exporter cannot
+afford. It covers the virtualized-panel guards, message-history completeness, the complete or
+incomplete verdict, message deduplication, every output format, and checkpoint resume under
+parallel writes. Some of it drives a local Playwright Chromium - no Intertel account and no
+customer data are involved.

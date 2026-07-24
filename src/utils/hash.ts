@@ -6,9 +6,22 @@ export function sha256(value: string): string {
 }
 
 export function fallbackConversationId(
-  record: Pick<DiscoveredConversation, 'href' | 'stableAttributes' | 'contactName' | 'channelHint'>,
+  record: Pick<
+    DiscoveredConversation,
+    'href' | 'stableAttributes' | 'contactName' | 'channelHint' | 'occurrence'
+  >,
 ): string {
-  return `fallback-${sha256(JSON.stringify(record)).slice(0, 24)}`;
+  const name = (record.contactName ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const signature = name
+    ? [
+        record.href ?? '',
+        record.stableAttributes['data-contact-id'] ?? '',
+        name,
+        record.channelHint ?? '',
+        String(record.occurrence),
+      ]
+    : [record.href ?? '', record.stableAttributes, record.channelHint ?? ''];
+  return `fallback-${sha256(JSON.stringify(signature)).slice(0, 24)}`;
 }
 
 export function messageFingerprint(

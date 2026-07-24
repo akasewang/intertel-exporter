@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const senderRoleSchema = z.enum(['customer', 'agent', 'system', 'unknown']);
-export const messageTypeSchema = z.enum([
+const messageTypeSchema = z.enum([
   'text',
   'image',
   'video',
@@ -43,7 +43,7 @@ export const messageRecordSchema = z.preprocess(
 
 export type MessageRecord = z.infer<typeof messageRecordSchema>;
 
-export const conversationRecordSchema = z.preprocess(
+const conversationRecordSchema = z.preprocess(
   (input) => {
     if (!input || typeof input !== 'object') return input;
     const legacy = input as Record<string, unknown>;
@@ -104,11 +104,13 @@ export const selectorConfigSchema = z.object({
 export type SelectorConfig = z.infer<typeof selectorConfigSchema>;
 export type SelectorKey = Exclude<keyof SelectorConfig, 'version' | 'calibratedAt'>;
 
-export const discoveredConversationSchema = z.object({
+const discoveredConversationSchema = z.object({
   id: z.string().min(1),
   href: z.string().nullable(),
   stableAttributes: z.record(z.string()),
   contactName: z.string().nullable(),
+  previewText: z.string().nullable().default(null),
+  occurrence: z.number().int().nonnegative().default(0),
   channelHint: z.string().nullable(),
   discoveredAt: z.string().datetime(),
 });
@@ -118,7 +120,7 @@ export type DiscoveredConversation = z.infer<typeof discoveredConversationSchema
 export const errorRecordSchema = z.object({
   conversation_id: z.string().nullable(),
   stage: z.string(),
-  status: z.enum(['failed', 'partial', 'skipped_whatsapp', 'skipped_unverified', 'warning']),
+  status: z.enum(['failed', 'partial', 'warning']),
   code: z.string(),
   message: z.string(),
   occurred_at: z.string().datetime(),
@@ -137,8 +139,6 @@ export const checkpointSchema = z.object({
   completed: z.array(z.string()),
   partial: z.array(z.string()),
   failed: z.array(z.string()),
-  skippedWhatsapp: z.array(z.string()),
-  skippedUnverified: z.array(z.string()),
   pending: z.array(z.string()),
   errors: z.array(errorRecordSchema),
   duplicateMessagesRemoved: z.number().int().nonnegative(),
@@ -156,8 +156,6 @@ export const runSummarySchema = z.object({
   conversations_completed: z.number().int().nonnegative(),
   conversations_partial: z.number().int().nonnegative(),
   conversations_failed: z.number().int().nonnegative(),
-  conversations_skipped_whatsapp: z.number().int().nonnegative(),
-  conversations_skipped_unverified: z.number().int().nonnegative(),
   messages_exported: z.number().int().nonnegative(),
   duplicate_messages_removed: z.number().int().nonnegative(),
   attachments_found: z.number().int().nonnegative(),
@@ -169,13 +167,11 @@ export type RunSummary = z.infer<typeof runSummarySchema>;
 
 export interface ExportOptions {
   headed: boolean;
-  /** Conversations scraped at the same time, each in its own tab of the same session. */
   concurrency: number;
   limit?: number;
   resume: boolean;
   force: boolean;
   retryFailed: boolean;
-  includeUnverified: boolean;
   downloadAttachments: boolean;
   maxListScrolls: number;
   maxMessageScrolls: number;

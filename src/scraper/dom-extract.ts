@@ -1,13 +1,6 @@
 import type { Page } from 'playwright';
-import type { SelectorConfig } from '../types.js';
+import type { DiscoveredConversation, SelectorConfig } from '../types.js';
 
-/**
- * Everything the parser needs from one message row, read in a single pass over the DOM.
- *
- * The scraper used to resolve a Playwright locator per field per row, which cost roughly fifteen
- * protocol round trips for every message and was repeated for every visible row on every scroll
- * cycle. These extractors do the same work inside the page and return the whole batch at once.
- */
 export interface RawMessageRow {
   stableId: string | null;
   text: string;
@@ -26,6 +19,8 @@ export interface RawConversationCard {
   attributes: Record<string, string>;
   visibleMetadata: string;
   contactName: string | null;
+  previewText: string | null;
+  occurrence: number;
   channelHint: string | null;
 }
 
@@ -37,11 +32,7 @@ export interface ConversationMetadata {
   labels: string[];
 }
 
-/**
- * Page-side helpers shared by every extractor. They reproduce Playwright's own semantics: a
- * selector list is tried in order and the first one with at least one *visible* match wins.
- */
-const helpersSource = `
+export const helpersSource = `
   const isVisible = (node) => {
     if (!node || node.nodeType !== 1) return false;
     const rect = node.getBoundingClientRect();
@@ -98,13 +89,11 @@ const helpersSource = `
       try {
         if (rawUrl) url = new URL(rawUrl, document.baseURI).href;
       } catch (error) {
-        /* keep an unusual source value rather than dropping the attachment */
       }
       let urlName = '';
       try {
         urlName = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
       } catch (error) {
-        /* the calibrated element may hold a non-URL data attribute */
       }
       const name =
         (anchor && anchor.getAttribute('download')) ||
@@ -119,14 +108,79 @@ const helpersSource = `
   };
 `;
 
+const ROW_TARGET_ATTRIBUTE = 'data-intertel-row-target';
+
+export const cardIdentitySource = `
+  const timeLike = (value) => {
+    const text = (value || '').trim().toLowerCase();
+    if (!text) return true;
+    if (/^\\d+$/.test(text)) return true;
+    if (/^\\d{1,2}[:.]\\d{2}(\\s*(am|pm|a\\.m\\.|p\\.m\\.))?$/.test(text)) return true;
+    if (/^\\d{1,2}[/-]\\d{1,2}([/-]\\d{2,4})?$/.test(text)) return true;
+    if (/^(hace|ago|just now|ahora|ayer|yesterday|hoy|today|now)\\b/.test(text)) return true;
+    if (
+      /^\\d+\\s*(s|m|h|d|w|min|mins|minutos?|horas?|d[ií]as?|semanas?|seconds?|minutes?|hours?|days?|weeks?)\\b/.test(
+        text
+      )
+    ) {
+      return true;
+    }
+    return text.length < 24 && /\\b(hace|ago)\\b/.test(text);
+  };
+  const normalizeIdentity = (value) =>
+    (value || '')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .slice(0, 160);
+  const cardIdentity = (card, titleSelectors) => {
+    const lines = (card.innerText || '')
+      .split('\\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const meaningful = lines.filter((line) => !timeLike(line));
+    let name = readText(card, titleSelectors, []);
+    if (!name) {
+      const emphasised = visibleMatches(card, [
+        '[class*="name" i]',
+        '[class*="title" i]',
+        '[class*="contact" i]',
+        'h1, h2, h3, h4, h5, h6',
+        'strong, b'
+      ]);
+      if (emphasised) {
+        for (const node of emphasised.nodes) {
+          const value = (node.innerText || '').trim();
+          if (value && !timeLike(value)) {
+            name = value;
+            break;
+          }
+        }
+      }
+    }
+    if (!name && meaningful.length > 0) name = meaningful[0];
+    if (name && name.length > 120) name = name.slice(0, 120);
+    let preview = null;
+    for (const line of meaningful) {
+      if (line !== name) {
+        preview = line.length > 160 ? line.slice(0, 160) : line;
+        break;
+      }
+    }
+    return { name: name || null, preview: preview };
+  };
+`;
+
 const conversationCardsScript = `
 (spec) => {
 ${helpersSource}
+${cardIdentitySource}
   const listMatch = visibleMatches(document.body, spec.listSelectors);
   if (!listMatch) return { selector: null, cards: [] };
   const cardMatch = visibleMatches(listMatch.nodes[0], spec.cardSelectors);
   if (!cardMatch) return { selector: null, cards: [] };
   const cards = [];
+  const seenNames = new Map();
   for (let index = 0; index < cardMatch.nodes.length; index += 1) {
     const card = cardMatch.nodes[index];
     const anchor = card.matches('a') ? card : card.querySelector('a');
@@ -135,12 +189,18 @@ ${helpersSource}
       const value = card.getAttribute(name);
       if (value) attributes[name] = value;
     }
+    const identity = cardIdentity(card, spec.titleSelectors);
+    const key = normalizeIdentity(identity.name);
+    const occurrence = seenNames.get(key) || 0;
+    seenNames.set(key, occurrence + 1);
     cards.push({
       index: index,
       href: anchor ? anchor.getAttribute('href') : null,
       attributes: attributes,
       visibleMetadata: card.innerText || '',
-      contactName: readText(card, spec.titleSelectors, []),
+      contactName: identity.name,
+      previewText: identity.preview,
+      occurrence: occurrence,
       channelHint: readText(card, spec.channelSelectors, [])
     });
   }
@@ -148,18 +208,18 @@ ${helpersSource}
 }
 `;
 
-/**
- * Finds one already-discovered row by the identity it was discovered with. Opening a conversation
- * used to extract and hash every rendered row just to locate one of them, which on a long list
- * cost more than the click itself.
- */
 const findRowScript = `
 (spec) => {
 ${helpersSource}
+${cardIdentitySource}
   const listMatch = visibleMatches(document.body, spec.listSelectors);
   if (!listMatch) return null;
   const cardMatch = visibleMatches(listMatch.nodes[0], spec.cardSelectors);
   if (!cardMatch) return null;
+  const wantedName = normalizeIdentity(spec.contactName);
+  const wantedPreview = normalizeIdentity(spec.previewText);
+  const seenNames = new Map();
+  let best = null;
   for (let index = 0; index < cardMatch.nodes.length; index += 1) {
     const card = cardMatch.nodes[index];
     const anchor = card.matches('a') ? card : card.querySelector('a');
@@ -170,33 +230,113 @@ ${helpersSource}
       card.getAttribute('id'),
       href
     ];
-    if (identities.indexOf(spec.id) !== -1 || (spec.href && href === spec.href)) {
-      return { selector: cardMatch.selector, index: index };
+    const identity = cardIdentity(card, spec.titleSelectors);
+    const name = normalizeIdentity(identity.name);
+    const occurrence = seenNames.get(name) || 0;
+    seenNames.set(name, occurrence + 1);
+
+    let score = 0;
+    let basis = '';
+    if (spec.id && identities.indexOf(spec.id) !== -1) {
+      score = 100;
+      basis = 'attribute';
+    } else if (spec.href && href === spec.href) {
+      score = 100;
+      basis = 'href';
+    } else if (wantedName && name === wantedName) {
+      const previewMatches = Boolean(wantedPreview) && normalizeIdentity(identity.preview) === wantedPreview;
+      const occurrenceMatches = occurrence === spec.occurrence;
+      if (previewMatches && occurrenceMatches) {
+        score = 80;
+        basis = 'name and preview';
+      } else if (previewMatches) {
+        score = 70;
+        basis = 'name and preview';
+      } else if (occurrenceMatches) {
+        score = 60;
+        basis = 'name and position';
+      } else {
+        score = 40;
+        basis = 'name only';
+      }
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { selector: cardMatch.selector, index: index, score: score, basis: basis };
     }
   }
-  return null;
+  if (!best) return null;
+  if (best.score === 40 && (seenNames.get(wantedName) || 0) !== 1) return null;
+  for (const stale of document.querySelectorAll('[${ROW_TARGET_ATTRIBUTE}]')) {
+    stale.removeAttribute('${ROW_TARGET_ATTRIBUTE}');
+  }
+  cardMatch.nodes[best.index].setAttribute('${ROW_TARGET_ATTRIBUTE}', '1');
+  return best;
 }
 `;
 
-/** Returns where the conversation's row is in the list, or null when it is not rendered. */
+export const ROW_TARGET_SELECTOR = `[${ROW_TARGET_ATTRIBUTE}]`;
+
+export async function clearConversationRowTarget(page: Page): Promise<void> {
+  await page
+    .evaluate(
+      `(() => { for (const node of document.querySelectorAll('${ROW_TARGET_SELECTOR}')) node.removeAttribute('${ROW_TARGET_ATTRIBUTE}'); })()`,
+    )
+    .catch(() => undefined);
+}
+
+export interface ConversationRowMatch {
+  selector: string;
+  index: number;
+  score: number;
+  basis: string;
+}
+
 export async function findConversationRow(
   page: Page,
   selectors: SelectorConfig,
-  target: { id: string; href: string | null },
-): Promise<{ selector: string; index: number } | null> {
+  target: Pick<
+    DiscoveredConversation,
+    'id' | 'href' | 'contactName' | 'previewText' | 'occurrence'
+  >,
+): Promise<ConversationRowMatch | null> {
   const spec = JSON.stringify({
     listSelectors: selectors.conversationList,
     cardSelectors: selectors.conversationCard,
+    titleSelectors: selectors.conversationTitle,
     id: target.id,
     href: target.href,
+    contactName: target.contactName,
+    previewText: target.previewText,
+    occurrence: target.occurrence,
   });
-  return page.evaluate<{ selector: string; index: number } | null>(`(${findRowScript})(${spec})`);
+  return page.evaluate<ConversationRowMatch | null>(`(${findRowScript})(${spec})`);
 }
 
 const conversationMetadataScript = `
 (spec) => {
 ${helpersSource}
   const root = document.body;
+  const listMatch = visibleMatches(root, spec.listSelectors);
+  const list = listMatch ? listMatch.nodes[0] : null;
+  const readOutsideList = (selectorList) => {
+    for (const selector of selectorList || []) {
+      let found = null;
+      try {
+        found = root.querySelectorAll(selector);
+      } catch (error) {
+        continue;
+      }
+      for (const node of found) {
+        if (!isVisible(node)) continue;
+        if (list && list.contains(node)) continue;
+        const text = node.innerText ? node.innerText.trim() : '';
+        if (text) return text;
+        const attribute = attributeText(node, ['aria-label', 'title', 'data-tooltip']);
+        if (attribute) return attribute;
+      }
+    }
+    return null;
+  };
   const labelMatch = visibleMatches(root, spec.labelSelectors);
   const labels = [];
   if (labelMatch) {
@@ -206,7 +346,7 @@ ${helpersSource}
     }
   }
   return {
-    title: readText(root, spec.titleSelectors, []),
+    title: readOutsideList(spec.titleSelectors),
     status: readText(root, spec.statusSelectors, []),
     assignedAgent: readText(root, spec.agentSelectors, []),
     team: readText(root, spec.teamSelectors, []),
@@ -215,14 +355,6 @@ ${helpersSource}
 }
 `;
 
-/**
- * One whole scroll cycle, performed inside the page: scroll, wait for the panel to stop changing,
- * then read it. Doing it in a single call removes six browser round trips per cycle and lets the
- * quiet window start the instant the scroll happens instead of after a hop back to Node.
- *
- * Rows already captured come back as a bare id, so a long conversation stops re-serialising its
- * whole history on every cycle — only the newly loaded messages carry their text across.
- */
 const historyCycleScript = `
 async (spec) => {
 ${helpersSource}
@@ -328,17 +460,10 @@ export interface HistoryCycle {
 
 export type HistoryRow = RawMessageRow | { knownId: string };
 
-/** Narrows a cycle row to the compact form used for messages the scraper already holds. */
 export function isKnownRow(row: HistoryRow): row is { knownId: string } {
   return typeof (row as { knownId?: string }).knownId === 'string';
 }
 
-/** Narrows a cycle row to a freshly read message. */
-export function isFreshRow(row: HistoryRow): row is RawMessageRow {
-  return !isKnownRow(row);
-}
-
-/** Runs one scroll-and-read cycle over the message history in a single round trip. */
 export async function advanceHistoryCycle(
   page: Page,
   selectors: SelectorConfig,
@@ -364,7 +489,6 @@ export async function advanceHistoryCycle(
 
 const TIMESTAMP_ATTRIBUTES = ['datetime', 'data-timestamp', 'title', 'aria-label'];
 
-/** Reads every visible conversation row inside the list panel in one round trip. */
 export async function extractConversationCards(
   page: Page,
   selectors: SelectorConfig,
@@ -380,12 +504,12 @@ export async function extractConversationCards(
   );
 }
 
-/** Reads the open conversation's header and detail fields in one round trip. */
 export async function extractConversationMetadata(
   page: Page,
   selectors: SelectorConfig,
 ): Promise<ConversationMetadata> {
   const spec = JSON.stringify({
+    listSelectors: selectors.conversationList,
     titleSelectors: selectors.conversationTitle,
     statusSelectors: selectors.conversationStatus,
     agentSelectors: selectors.assignedAgent,

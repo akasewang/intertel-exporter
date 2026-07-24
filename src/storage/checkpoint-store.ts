@@ -13,7 +13,6 @@ import { nowIso } from '../utils/time.js';
 export class CheckpointStore {
   readonly filePath: string;
   private checkpoint: Checkpoint;
-  /** Serialises writes so parallel workers cannot interleave two saves of the same file. */
   private writing: Promise<void> = Promise.resolve();
 
   private constructor(filePath: string, checkpoint: Checkpoint) {
@@ -36,8 +35,6 @@ export class CheckpointStore {
           completed: [],
           partial: [],
           failed: [],
-          skippedWhatsapp: [],
-          skippedUnverified: [],
           pending: [],
           errors: [],
           duplicateMessagesRemoved: 0,
@@ -52,8 +49,6 @@ export class CheckpointStore {
   }
 
   async save(): Promise<void> {
-    // Callers mutate the in-memory checkpoint synchronously before awaiting, so queueing the
-    // writes keeps every save consistent while never dropping one.
     this.writing = this.writing.then(async () => {
       this.checkpoint.updatedAt = nowIso();
       this.checkpoint = checkpointSchema.parse(this.checkpoint);
@@ -74,25 +69,13 @@ export class CheckpointStore {
       ...this.checkpoint.completed,
       ...this.checkpoint.partial,
       ...this.checkpoint.failed,
-      ...this.checkpoint.skippedWhatsapp,
-      ...this.checkpoint.skippedUnverified,
     ]);
     this.checkpoint.pending = conversations.map(({ id }) => id).filter((id) => !terminal.has(id));
     await this.save();
   }
 
-  async mark(
-    id: string,
-    status: 'completed' | 'partial' | 'failed' | 'skippedWhatsapp' | 'skippedUnverified',
-  ): Promise<void> {
-    for (const key of [
-      'completed',
-      'partial',
-      'failed',
-      'skippedWhatsapp',
-      'skippedUnverified',
-      'pending',
-    ] as const) {
+  async mark(id: string, status: 'completed' | 'partial' | 'failed'): Promise<void> {
+    for (const key of ['completed', 'partial', 'failed', 'pending'] as const) {
       this.checkpoint[key] = this.checkpoint[key].filter((value) => value !== id);
     }
     this.checkpoint[status].push(id);

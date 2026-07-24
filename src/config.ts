@@ -22,9 +22,6 @@ const timeZoneString = nonEmptyString('America/Mexico_City').refine((value) => {
 const environmentSchema = z.object({
   INTERTEL_URL: z.string().url().default('https://app.intertelconversa.com/app'),
   BROWSER_HEADLESS: booleanString,
-  // These are quiet-window and settle budgets, not blind sleeps: scrolling waits for the DOM to go
-  // quiet for DELAY_AFTER_SCROLL_MS rather than sleeping that long every cycle. Raise them if the
-  // application renders slowly; lower them on a fast connection.
   DELAY_BETWEEN_CONVERSATIONS_MS: positiveInteger(50),
   DELAY_AFTER_NAVIGATION_MS: positiveInteger(400),
   DELAY_AFTER_SCROLL_MS: positiveInteger(120),

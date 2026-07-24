@@ -1,5 +1,6 @@
-import type { Locator, Page } from 'playwright';
-import type { SelectorConfig } from '../types.js';
+import type { Page } from 'playwright';
+import type { DiscoveredConversation, SelectorConfig } from '../types.js';
+import { cardIdentitySource, helpersSource } from '../scraper/dom-extract.js';
 
 export type OverlayButtonKind = 'primary' | 'secondary' | 'warning';
 export type OverlayBadgeTone = 'accent' | 'optional';
@@ -12,22 +13,13 @@ export interface OverlayButton<TAction extends string = string> {
 
 export type SketchKind = 'frame' | 'row' | 'stack' | 'bubble' | 'chip' | 'text' | 'line' | 'avatar';
 
-/**
- * One node of a miniature diagram of the Intertel interface. The renderer draws these as real
- * boxes so a calibration step can show the region it means instead of describing it.
- */
 export interface SketchNode {
   kind: SketchKind;
-  /** Caption for a frame, or the visible copy for text and chip nodes. */
   label?: string;
-  /** Outlines the node in the same orange used for the live hover highlight. */
   target?: boolean;
   muted?: boolean;
-  /** Lets the node absorb the leftover space on its row. */
   grow?: boolean;
-  /** Frames stack their children vertically unless this is 'row'. */
   direction?: 'row' | 'column';
-  /** Places a message bubble on the incoming (start) or outgoing (end) side. */
   align?: 'start' | 'end';
   width?: 'sm' | 'md' | 'lg' | 'full';
   children?: SketchNode[];
@@ -40,7 +32,6 @@ export interface OverlayPanelOptions<TAction extends string = string> {
   badge?: string;
   badgeTone?: OverlayBadgeTone;
   status?: string;
-  /** Miniature diagram drawn between the note and the rules. */
   sketch?: SketchNode[];
   buttons: Array<OverlayButton<TAction>>;
 }
@@ -48,29 +39,20 @@ export interface OverlayPanelOptions<TAction extends string = string> {
 export interface OverlayDialogOptions<
   TAction extends string = string,
 > extends OverlayPanelOptions<TAction> {
-  /** Elements matching this selector are outlined while the dialog is open. */
   selector?: string | null;
 }
 
 export interface OverlayPromptHandle<TAction extends string = string> {
-  /** Resolves when the operator clicks one of the panel buttons. */
   action: Promise<TAction>;
-  /** Removes the panel and stops re-mounting it after navigations. */
   dismiss: () => Promise<void>;
 }
 
-/** Attribute placed on the shadow host so every panel can be found and replaced. */
-export const OVERLAY_HOST_ATTRIBUTE = 'data-intertel-overlay';
+const OVERLAY_HOST_ATTRIBUTE = 'data-intertel-overlay';
 
 const panelCss = `
 :host { all: initial; }
 *, *::before, *::after { box-sizing: border-box; }
 
-/*
- * A console-style system: square edges, a monospace voice for anything measured, and colour
- * reserved for state. Every block is built from the same 4px rhythm so the panel reads as one
- * instrument rather than a stack of unrelated cards.
- */
 .panel {
   --accent: #4f8df7;
   --surface: #0d0f14;
@@ -115,7 +97,6 @@ const panelCss = `
   .panel, .stream-row, .live-dot { animation: none !important; }
 }
 
-/* ---- header ---------------------------------------------------------------------------- */
 
 .head {
   display: flex;
@@ -162,7 +143,6 @@ const panelCss = `
   color: #e8c88a;
 }
 
-/* Doubles as the flexible spacer that keeps the toggle on the right edge. */
 .mini-title {
   flex: 1 1 auto;
   min-width: 0;
@@ -193,7 +173,6 @@ const panelCss = `
 .icon:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
 .icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
-/* ---- content --------------------------------------------------------------------------- */
 
 .content {
   display: flex;
@@ -226,7 +205,6 @@ const panelCss = `
 }
 .note:empty { display: none; }
 
-/* Section caption used across the live blocks. */
 .cap {
   display: flex;
   align-items: baseline;
@@ -239,7 +217,6 @@ const panelCss = `
 }
 .cap b { margin-left: auto; font-weight: 500; color: var(--text-muted); letter-spacing: 0.06em; }
 
-/* ---- diagram --------------------------------------------------------------------------- */
 
 .sketch {
   display: flex;
@@ -363,7 +340,6 @@ const panelCss = `
 }
 .sk-line[data-sketch-target="true"] { background: #fca311; }
 
-/* ---- guidance rules -------------------------------------------------------------------- */
 
 .rules { display: flex; flex-direction: column; gap: 5px; }
 .rules:empty { display: none; }
@@ -377,7 +353,6 @@ const panelCss = `
 .rule[data-tone="do"] { border-color: var(--good); background: rgba(63, 176, 122, 0.08); color: #cfe7db; }
 .rule[data-tone="dont"] { border-color: var(--bad); background: rgba(224, 98, 91, 0.08); color: #efd2d0; }
 
-/* ---- progress meter -------------------------------------------------------------------- */
 
 .progress { display: flex; flex-direction: column; gap: 6px; }
 .progress:empty { display: none; }
@@ -393,7 +368,6 @@ const panelCss = `
 .progress-head b { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
 .progress-head .pct { margin-left: auto; color: var(--accent); }
 
-/* A segmented meter: discrete cells, no rounded corners, filling left to right. */
 .meter { display: flex; gap: 2px; height: 12px; }
 .meter i {
   flex: 1 1 0;
@@ -405,10 +379,8 @@ const panelCss = `
 .meter[data-state="done"] i[data-on="true"] { background: var(--good); }
 .meter[data-state="warn"] i[data-on="true"] { background: var(--warn); }
 .meter[data-state="failed"] i[data-on="true"] { background: var(--bad); }
-/* Only the leading cell breathes, so the eye lands on where the run currently is. */
 .meter[data-state="running"] i[data-head="true"] { animation: intertel-pulse 1.1s ease-in-out infinite; }
 
-/* ---- counters -------------------------------------------------------------------------- */
 
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); }
 .tiles:empty { display: none; }
@@ -434,7 +406,6 @@ const panelCss = `
 .tile[data-tone="warn"] b { color: #e8c88a; }
 .tile[data-tone="bad"] b { color: #f0918b; }
 
-/* ---- live message stream --------------------------------------------------------------- */
 
 .stream { display: flex; flex-direction: column; gap: 5px; }
 .stream:empty { display: none; }
@@ -488,7 +459,6 @@ const panelCss = `
   animation: intertel-pulse 1.1s ease-in-out infinite;
 }
 
-/* ---- workbook line --------------------------------------------------------------------- */
 
 .sheet-line {
   display: flex;
@@ -506,7 +476,6 @@ const panelCss = `
 .sheet-line .when { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--text-dim); }
 .sheet-line .detail { flex-basis: 100%; color: var(--text-muted); }
 
-/* ---- log ------------------------------------------------------------------------------- */
 
 .log { display: flex; flex-direction: column; gap: 5px; }
 .log:empty { display: none; }
@@ -537,11 +506,11 @@ const panelCss = `
 .log-line[data-level="error"] { border-left-color: var(--bad); color: #f0918b; }
 .log-line[data-level="debug"] { color: var(--text-dim); }
 
-/* ---- status ---------------------------------------------------------------------------- */
 
 .status { margin: 0; font-size: 11.5px; color: var(--text-muted); }
 .status:empty { display: none; }
 .status[data-tone="warn"] { color: #e8c88a; }
+.status[data-tone="ok"] { color: #7fd3aa; }
 
 .target {
   margin: 0;
@@ -554,21 +523,16 @@ const panelCss = `
 }
 .target:empty { display: none; }
 
-/* ---- footer ---------------------------------------------------------------------------- */
 
-/* Tools sit on their own line so they never push the decision buttons out of alignment. */
 .tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .tools:empty { display: none; }
 
-/* An auto-fitting grid: buttons share the width evenly and wrap as whole rows instead of
-   scattering along the edge when the panel is narrow. */
 .actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
   gap: 6px;
 }
 .actions:empty { display: none; }
-/* A lone action keeps its natural width instead of stretching across the panel. */
 .actions > .btn:only-child { justify-self: end; min-width: 132px; }
 
 .btn {
@@ -635,12 +599,6 @@ const panelHtml = `
 </div>
 `;
 
-/**
- * Page-side panel factory shared by every overlay. It is kept as source text because the
- * tsx/esbuild runtime rewrites nested functions with a Node-only `__name` helper that does not
- * exist inside the browser. Placement and the minimized state live on the page so the panel keeps
- * its position and size across calibration steps.
- */
 export const overlayShellSource = `
 const PANEL_CSS = ${JSON.stringify(panelCss)};
 const PANEL_HTML = ${JSON.stringify(panelHtml)};
@@ -689,7 +647,6 @@ const renderSketch = (nodes, parent) => {
     renderSketch(node.children, container);
     parent.appendChild(element);
     if (!node.target || node.kind === 'frame') continue;
-    // A leaf is too small to hold the marker, so it sits next to the outlined box instead.
     if (SKETCH_LEAVES.indexOf(node.kind) === -1) element.appendChild(createSketchMark());
     else parent.appendChild(createSketchMark());
   }
@@ -816,8 +773,6 @@ const createIntertelPanel = (spec) => {
     return node;
   };
 
-  // Live export state. Everything is rebuilt from the given snapshot so Node never has to know
-  // which parts of the panel already exist.
   const setMonitor = (state) => {
     if (!state) return;
     badge.textContent = state.badge || '';
@@ -839,8 +794,6 @@ const createIntertelPanel = (spec) => {
     percentLabel.textContent = percent + '%';
     head.append(counter, messages, percentLabel);
 
-    // A segmented meter rather than a bar: discrete cells read as progress at a glance and stay
-    // legible at any panel width.
     const meter = document.createElement('div');
     meter.className = 'meter';
     meter.setAttribute('data-state', state.trackState || 'running');
@@ -866,7 +819,6 @@ const createIntertelPanel = (spec) => {
       tilesNode.appendChild(box);
     }
 
-    // The message stream: what is being read out of the open conversation, right now.
     streamNode.textContent = '';
     if (state.stream && state.stream.length > 0) {
       const header = caption('Capturing', state.streamCount ? state.streamCount + ' in this chat' : '');
@@ -936,7 +888,6 @@ const createIntertelPanel = (spec) => {
   const runAction = (action) => {
     if (typeof spec.onAction === 'function') spec.onAction(action);
   };
-  // A tool is a left-aligned control that changes the panel itself instead of resolving it.
   const addTool = (label, handler) => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -965,7 +916,6 @@ const createIntertelPanel = (spec) => {
     panel.setAttribute('data-minimized', placement.minimized ? 'true' : 'false');
     toggle.setAttribute('aria-label', placement.minimized ? 'Expand panel' : 'Minimize panel');
     toggleGlyph.textContent = placement.minimized ? '+' : '\\u2212';
-    // Collapsed, the panel shrinks to its own bar instead of keeping the full card width.
     setHostStyle({ width: placement.minimized ? 'auto' : PANEL_WIDTH });
     scope.requestAnimationFrame(() => applyPlacement());
   };
@@ -1038,7 +988,6 @@ ${overlayShellSource}
         });
       }
     } catch (error) {
-      /* an invalid selector simply means nothing is highlighted */
     }
   }
   const restoreHighlight = () => {
@@ -1073,7 +1022,6 @@ ${overlayShellSource}
     }
   });
 
-  // Lets the operator clear the dashed outlines by hand to inspect the screen underneath.
   if (highlighted.length > 0) {
     let visible = true;
     panel.addTool('Unselect highlight', (button) => {
@@ -1145,7 +1093,6 @@ function panelArgument(
   };
 }
 
-/** Shows a modeless card in the page and resolves with the action of the clicked button. */
 export async function showOverlayDialog<TAction extends string>(
   page: Page,
   options: OverlayDialogOptions<TAction>,
@@ -1165,11 +1112,6 @@ async function ensureSubmitBinding(page: Page): Promise<void> {
   });
 }
 
-/**
- * Shows a card that survives page navigation. Playwright re-installs the exposed binding on every
- * document, and the panel is re-mounted whenever a new document finishes parsing, so the operator
- * can log in or navigate the application without losing the instructions.
- */
 export async function openPersistentPrompt<TAction extends string>(
   page: Page,
   options: OverlayPanelOptions<TAction>,
@@ -1200,10 +1142,6 @@ export async function openPersistentPrompt<TAction extends string>(
   };
 }
 
-/* --------------------------------------------------------------------------------------------
- * Live export monitor
- * ------------------------------------------------------------------------------------------ */
-
 export type ExportLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface ExportLogEntry {
@@ -1212,7 +1150,6 @@ export interface ExportLogEntry {
   message: string;
 }
 
-/** One captured message, shown live in the panel as it is read out of the page. */
 export interface ExportStreamEntry {
   time: string;
   role: string;
@@ -1238,7 +1175,6 @@ export interface ExportMonitorState {
 }
 
 export interface ExportMonitorHandle {
-  /** Merges a partial state and repaints the panel. */
   update: (patch: Partial<ExportMonitorState>) => Promise<void>;
   dismiss: () => Promise<void>;
 }
@@ -1270,10 +1206,6 @@ const monitorUpdateScript = `
 }
 `;
 
-/**
- * Mirrors the export run inside the Intertel window: progress, counters, what has reached the
- * workbook, and a live log feed. Repaints are coalesced so a chatty logger cannot flood the page.
- */
 export async function openExportMonitor(
   page: Page,
   initial: ExportMonitorState,
@@ -1296,14 +1228,11 @@ export async function openExportMonitor(
 
   await mount();
   const remount = (): void => {
-    // A navigation event already in flight must not resurrect a dismissed panel.
     if (!dismissed) void mount();
   };
   page.on('domcontentloaded', remount);
 
   return {
-    // Never awaited by the export loop: repaints are coalesced onto a timer so a chatty run does
-    // not pay a round trip to the page for every counter change.
     update: async (patch) => {
       state = { ...state, ...patch };
       if (scheduled || dismissed) return;
@@ -1321,12 +1250,9 @@ export async function openExportMonitor(
   };
 }
 
-/* --------------------------------------------------------------------------------------------
- * On-screen export marker
- * ------------------------------------------------------------------------------------------ */
-
 const MARK_ATTRIBUTE = 'data-intertel-exporting';
 const CAPTURE_STYLE_ID = 'intertel-capture-style';
+const MARK_TRACKER = '__intertelExportMark';
 
 const clearMarkScript = `
 (() => {
@@ -1335,43 +1261,130 @@ const clearMarkScript = `
   }
   const style = document.getElementById('${CAPTURE_STYLE_ID}');
   if (style) style.remove();
+  if (globalThis.${MARK_TRACKER}) globalThis.${MARK_TRACKER}();
   for (const element of document.querySelectorAll('[${MARK_ATTRIBUTE}]')) {
-    element.style.outline = element.getAttribute('data-intertel-mark-outline') || '';
-    element.style.outlineOffset = element.getAttribute('data-intertel-mark-offset') || '';
-    element.style.backgroundColor = element.getAttribute('data-intertel-mark-background') || '';
     element.removeAttribute('${MARK_ATTRIBUTE}');
-    element.removeAttribute('data-intertel-mark-outline');
-    element.removeAttribute('data-intertel-mark-offset');
-    element.removeAttribute('data-intertel-mark-background');
   }
 })()
 `;
 
-/**
- * Washes the message rows that were just read, so the operator can watch the scrape move through
- * the conversation. Purely visual: one stylesheet and a short-lived attribute, both removed by
- * `clearExportMark` when the run finishes.
- */
+const trackMarkScript = `
+(spec) => {
+${helpersSource}
+${cardIdentitySource}
+  if (globalThis.${MARK_TRACKER}) globalThis.${MARK_TRACKER}();
+  const wantedName = normalizeIdentity(spec.contactName);
+  const wantedPreview = normalizeIdentity(spec.previewText);
+
+  const findRow = () => {
+    const listMatch = visibleMatches(document.body, spec.listSelectors);
+    if (!listMatch) return null;
+    const cardMatch = visibleMatches(listMatch.nodes[0], spec.cardSelectors);
+    if (!cardMatch) return null;
+    const seen = new Map();
+    let best = null;
+    for (const card of cardMatch.nodes) {
+      const identity = cardIdentity(card, spec.titleSelectors);
+      const name = normalizeIdentity(identity.name);
+      const occurrence = seen.get(name) || 0;
+      seen.set(name, occurrence + 1);
+      if (!wantedName || name !== wantedName) continue;
+      const previewMatches =
+        Boolean(wantedPreview) && normalizeIdentity(identity.preview) === wantedPreview;
+      const occurrenceMatches = occurrence === spec.occurrence;
+      const score = previewMatches && occurrenceMatches ? 3 : previewMatches ? 2 : occurrenceMatches ? 1 : 0;
+      if (!best || score > best.score) best = { node: card, score: score };
+    }
+    return best ? best.node : null;
+  };
+
+  const host = document.createElement('div');
+  host.setAttribute('data-intertel-export-frame', '');
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:2147483646;pointer-events:none';
+  const root = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent =
+    '.frame{position:fixed;box-sizing:border-box;border:2px solid #f2b705;' +
+    'background:rgba(242,183,5,.16);box-shadow:0 0 0 1px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28);' +
+    'transition:opacity 120ms linear;pointer-events:none}' +
+    '.tag{position:absolute;top:0;left:0;transform:translateY(-100%);display:flex;align-items:center;' +
+    'gap:6px;padding:3px 8px;background:#f2b705;color:#241c00;' +
+    "font:600 10px/1.35 ui-monospace,'Cascadia Mono','Consolas',monospace;letter-spacing:.09em;" +
+    'white-space:nowrap;max-width:60vw;overflow:hidden;text-overflow:ellipsis}' +
+    '.bars{display:inline-flex;gap:2px}' +
+    '.bars i{width:2px;height:8px;background:#241c00;opacity:.28;animation:intertel-mark 1s steps(1) infinite}' +
+    '.bars i:nth-child(2){animation-delay:.16s}.bars i:nth-child(3){animation-delay:.32s}' +
+    '@keyframes intertel-mark{0%,40%{opacity:1}41%,100%{opacity:.28}}' +
+    '@media (prefers-reduced-motion: reduce){.bars i{animation:none;opacity:1}}';
+  const frame = document.createElement('div');
+  frame.className = 'frame';
+  const tag = document.createElement('div');
+  tag.className = 'tag';
+  const bars = document.createElement('span');
+  bars.className = 'bars';
+  bars.innerHTML = '<i></i><i></i><i></i>';
+  const caption = document.createElement('span');
+  caption.textContent = spec.label;
+  tag.appendChild(bars);
+  tag.appendChild(caption);
+  frame.appendChild(tag);
+  root.appendChild(style);
+  root.appendChild(frame);
+  document.body.appendChild(host);
+
+  let target = findRow();
+  if (target) {
+    target.setAttribute('${MARK_ATTRIBUTE}', 'true');
+    target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  }
+
+  let frameRequest = 0;
+  const paint = () => {
+    if (!target || !target.isConnected) {
+      // The list re-rendered and replaced the row; find it again by identity.
+      target = findRow();
+      if (target) target.setAttribute('${MARK_ATTRIBUTE}', 'true');
+    }
+    if (!target) {
+      frame.style.opacity = '0';
+    } else {
+      const rect = target.getBoundingClientRect();
+      const offscreen =
+        rect.bottom <= 0 ||
+        rect.top >= globalThis.innerHeight ||
+        rect.right <= 0 ||
+        rect.left >= globalThis.innerWidth;
+      frame.style.opacity = offscreen || (!rect.width && !rect.height) ? '0' : '1';
+      frame.style.left = rect.left + 'px';
+      frame.style.top = rect.top + 'px';
+      frame.style.width = rect.width + 'px';
+      frame.style.height = rect.height + 'px';
+      const clipped = rect.top < 22;
+      tag.style.top = clipped ? '100%' : '0';
+      tag.style.transform = clipped ? 'translateY(0)' : 'translateY(-100%)';
+    }
+    frameRequest = globalThis.requestAnimationFrame(paint);
+  };
+  paint();
+
+  globalThis.${MARK_TRACKER} = () => {
+    globalThis.cancelAnimationFrame(frameRequest);
+    host.remove();
+    for (const element of document.querySelectorAll('[${MARK_ATTRIBUTE}]')) {
+      element.removeAttribute('${MARK_ATTRIBUTE}');
+    }
+    delete globalThis.${MARK_TRACKER};
+  };
+  return Boolean(target);
+}
+`;
+
 const flashCapturedScript = `
 (spec) => {
-  const isVisible = (node) => {
-    if (!node || node.nodeType !== 1) return false;
-    const rect = node.getBoundingClientRect();
-    return Boolean(rect.width || rect.height);
-  };
+${helpersSource}
   const firstMatch = (scope, selectorList) => {
-    for (const selector of selectorList || []) {
-      let found = null;
-      try {
-        found = scope.querySelectorAll(selector);
-      } catch (error) {
-        continue;
-      }
-      const nodes = [];
-      for (const node of found) if (isVisible(node)) nodes.push(node);
-      if (nodes.length > 0) return nodes;
-    }
-    return null;
+    const match = visibleMatches(scope, selectorList);
+    return match ? match.nodes : null;
   };
   if (!document.getElementById('${CAPTURE_STYLE_ID}')) {
     const style = document.createElement('style');
@@ -1407,28 +1420,26 @@ export async function flashCapturedMessages(page: Page, selectors: SelectorConfi
   await page.evaluate(`(${flashCapturedScript})(${spec})`).catch(() => undefined);
 }
 
-/** Removes the export outline and capture wash from whatever still carries them. */
 export async function clearExportMark(page: Page): Promise<void> {
   await page.evaluate(clearMarkScript).catch(() => undefined);
 }
 
-/**
- * Outlines the conversation row that is being written to the workbook right now, so the operator
- * can see on screen exactly what the current spreadsheet rows come from.
- */
-export async function markExportTarget(page: Page, locator: Locator | null): Promise<void> {
+export async function markExportTarget(
+  page: Page,
+  target: Pick<DiscoveredConversation, 'contactName' | 'previewText' | 'occurrence'>,
+  selectors: SelectorConfig,
+  label?: string,
+): Promise<void> {
   await clearExportMark(page);
-  if (!locator) return;
-  await locator
-    .evaluate((element) => {
-      const target = element;
-      target.setAttribute('data-intertel-mark-outline', target.style.outline);
-      target.setAttribute('data-intertel-mark-offset', target.style.outlineOffset);
-      target.setAttribute('data-intertel-mark-background', target.style.backgroundColor);
-      target.setAttribute('data-intertel-exporting', 'true');
-      target.style.outline = '3px solid #4f8df7';
-      target.style.outlineOffset = '-1px';
-      target.style.backgroundColor = 'rgba(79, 141, 247, 0.12)';
-    })
-    .catch(() => undefined);
+  if (!target.contactName) return;
+  const spec = JSON.stringify({
+    listSelectors: selectors.conversationList,
+    cardSelectors: selectors.conversationCard,
+    titleSelectors: selectors.conversationTitle,
+    contactName: target.contactName,
+    previewText: target.previewText,
+    occurrence: target.occurrence,
+    label: (label ?? 'EXPORTING').replace(/\s+/g, ' ').trim().slice(0, 70).toUpperCase(),
+  });
+  await page.evaluate(`(${trackMarkScript})(${spec})`).catch(() => undefined);
 }

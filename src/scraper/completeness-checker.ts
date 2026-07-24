@@ -4,8 +4,6 @@ export function recordsForCheckpoint(
   checkpoint: Checkpoint,
   records: RawConversation[],
 ): RawConversation[] {
-  // Failed IDs are intentionally excluded. A raw file with the same ID may belong to an older
-  // run, and exporting it would make a failed current scrape look successful.
   const terminalIds = new Set([...checkpoint.completed, ...checkpoint.partial]);
   if (terminalIds.size === 0 && checkpoint.discovered.length === 0) return records;
   return records.filter(({ conversation }) => terminalIds.has(conversation.conversation_id));
@@ -38,9 +36,6 @@ export function buildRunSummary(
   if (checkpoint.partial.length) warnings.push('One or more conversations may be incomplete.');
   if (checkpoint.failed.length) warnings.push('One or more conversations failed.');
   if (checkpoint.pending.length) warnings.push('One or more discovered conversations are pending.');
-  if (checkpoint.skippedUnverified.length) {
-    warnings.push('One or more conversations were skipped because their channel was unverified.');
-  }
   if (missingRecordIds.length) {
     warnings.push('One or more completed/partial checkpoint entries have no stored conversation.');
   }
@@ -55,16 +50,12 @@ export function buildRunSummary(
   if (duplicateMessageIdentities) {
     warnings.push('Duplicate message identities remain in the exported records.');
   }
-  const discoveredEligible =
-    checkpoint.discovered.length -
-    checkpoint.skippedWhatsapp.length -
-    checkpoint.skippedUnverified.length;
+  const discoveredEligible = checkpoint.discovered.length;
   const complete =
     checkpoint.listStableEndReached &&
     !checkpoint.listMaxScrollReached &&
     checkpoint.partial.length === 0 &&
     checkpoint.failed.length === 0 &&
-    checkpoint.skippedUnverified.length === 0 &&
     checkpoint.completed.length === discoveredEligible &&
     missingRecordIds.length === 0 &&
     incompleteCompletedRecords.length === 0 &&
@@ -81,8 +72,7 @@ export function buildRunSummary(
     conversations_completed: checkpoint.completed.length,
     conversations_partial: checkpoint.partial.length,
     conversations_failed: checkpoint.failed.length,
-    conversations_skipped_whatsapp: checkpoint.skippedWhatsapp.length,
-    conversations_skipped_unverified: checkpoint.skippedUnverified.length,
+
     messages_exported: messages.length,
     duplicate_messages_removed: checkpoint.duplicateMessagesRemoved,
     attachments_found: messages.reduce((sum, message) => sum + message.attachment_urls.length, 0),
@@ -125,9 +115,7 @@ export function validateRecords(records: RawConversation[], checkpoint: Checkpoi
   if (!checkpoint.listStableEndReached) issues.push('Conversation list end was not proven stable.');
   if (checkpoint.listMaxScrollReached)
     issues.push('Conversation list hit its maximum scroll limit.');
-  if (checkpoint.skippedUnverified.length) {
-    issues.push('One or more conversations were skipped because their channel was unverified.');
-  }
+
   if (checkpoint.partial.length) {
     issues.push(`${checkpoint.partial.length} conversation(s) remain partial.`);
   }

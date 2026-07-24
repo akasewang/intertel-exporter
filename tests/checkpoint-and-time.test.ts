@@ -26,6 +26,8 @@ describe('checkpoint resume and timestamps', () => {
         href: null,
         stableAttributes: {},
         contactName: null,
+        previewText: null,
+        occurrence: 0,
         channelHint: 'Facebook',
         discoveredAt: new Date().toISOString(),
       })),
@@ -33,7 +35,6 @@ describe('checkpoint resume and timestamps', () => {
       false,
     );
 
-    // Four workers finishing at the same moment must not overwrite each other's results.
     await Promise.all(
       Array.from({ length: 40 }, (_, index) =>
         index % 4 === 0
@@ -66,6 +67,8 @@ describe('checkpoint resume and timestamps', () => {
           href: null,
           stableAttributes: {},
           contactName: null,
+          previewText: null,
+          occurrence: 0,
           channelHint: 'Facebook',
           discoveredAt: '2025-01-01T00:00:00.000Z',
         },
@@ -74,6 +77,8 @@ describe('checkpoint resume and timestamps', () => {
           href: null,
           stableAttributes: {},
           contactName: null,
+          previewText: null,
+          occurrence: 0,
           channelHint: 'Facebook',
           discoveredAt: '2025-01-01T00:00:00.000Z',
         },

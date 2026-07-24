@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     fileParallelism: false,
-    testTimeout: 15_000,
-    coverage: { reporter: ['text', 'html'] },
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

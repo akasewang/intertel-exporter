@@ -19,12 +19,10 @@ export interface CalibrationTarget {
   title: string;
   click: string;
   avoid: string;
-  /** Miniature diagram of the region, drawn inside the guidance panel. */
   sketch: SketchNode[];
   optional?: boolean;
 }
 
-// Small builders keep the calibration diagrams below readable.
 const frame = (
   label: string,
   children: SketchNode[],
@@ -61,25 +59,23 @@ const line = (width: SketchNode['width'] = 'md', extra: Partial<SketchNode> = {}
   ...extra,
 });
 const avatar = (): SketchNode => ({ kind: 'avatar' });
-/** An avatar plus the two text lines of a conversation row. */
 const contactRow = (extra: Partial<SketchNode> = {}): SketchNode =>
   row([avatar(), stack([line('lg'), line('sm')])], extra);
-/** A short exchange used to fill the message side of a diagram. */
 const conversationExtract = (): SketchNode[] => [
   bubble([line('full')]),
   bubble([line('lg')], { align: 'end' }),
   bubble([line('md')]),
 ];
 
-export const targets: CalibrationTarget[] = [
+const targets: CalibrationTarget[] = [
   {
     key: 'currentChannel',
-    title: 'Selected Facebook inbox',
-    click: 'Click the Facebook/Messenger tab, label, or icon that shows this inbox is selected.',
+    title: 'Selected conversation inbox',
+    click: 'Click the tab, label, or icon that shows this inbox is selected.',
     avoid: 'Do not click an unread-number badge or an individual conversation.',
     sketch: [
       frame('Channel bar', [
-        row([chip('Facebook', { target: true }), chip('WhatsApp', { muted: true })]),
+        row([chip('Active Channel', { target: true }), chip('Other Channel', { muted: true })]),
       ]),
     ],
   },
@@ -139,15 +135,12 @@ export const targets: CalibrationTarget[] = [
   },
   {
     key: 'channelIndicator',
-    title: 'Open conversation’s Facebook indicator',
-    click: 'Click the Facebook/Messenger icon or label belonging to the open conversation.',
+    title: 'Open conversation’s channel indicator',
+    click: 'Click the channel icon or label belonging to the open conversation.',
     avoid: 'Do not click the whole active conversation row or a number badge.',
     sketch: [
       frame('Open chat header', [
-        row([
-          text('Contact name', { muted: true, grow: true }),
-          chip('Facebook', { target: true }),
-        ]),
+        row([text('Contact name', { muted: true, grow: true }), chip('Channel', { target: true })]),
       ]),
     ],
   },
@@ -160,7 +153,7 @@ export const targets: CalibrationTarget[] = [
     sketch: [
       frame('Open chat', [
         frame('Message history', conversationExtract(), { target: true }),
-        row([text('Reply composer — not this', { grow: true })], { muted: true }),
+        row([text('Reply composer - not this', { grow: true })], { muted: true }),
       ]),
     ],
   },
@@ -239,7 +232,7 @@ export const targets: CalibrationTarget[] = [
     key: 'conversationStatus',
     title: 'Conversation status',
     click: 'Click the visible Open, Closed, Pending, or equivalent status value.',
-    avoid: 'Do not change the status—only select its currently displayed label.',
+    avoid: 'Do not change the status-only select its currently displayed label.',
     sketch: [
       frame('Conversation details', [
         row([text('Status', { muted: true, grow: true }), chip('Open', { target: true })]),
@@ -314,13 +307,12 @@ export interface PickerResult {
   count: number;
 }
 
-// This must remain a string rather than a function passed to page.evaluate. The tsx/esbuild
-// runtime adds a Node-side __name helper to nested functions, which does not exist in the page.
-const pickerScript = String.raw`
+export const pickerScript = String.raw`
 ({ promptText, repeatableTarget, selectionMode, guide, testAttribute }) => new Promise((resolve) => {
 ${overlayShellSource}
   const scope = globalThis;
   if (scope.__intertelPickerCleanup) scope.__intertelPickerCleanup();
+  const KEY_HINT = '[↑ widen] [↓ narrow] [⏎ confirm] [esc back]';
 
   const buttons = [];
   if (guide.step > 1) buttons.push({ label: '← Back', action: 'back', kind: 'secondary' });
@@ -344,22 +336,80 @@ ${overlayShellSource}
         text: guide.avoid || 'Do not click a smaller unrelated child.'
       }
     ],
-    status: 'The orange outline marks the hovered target. Click it to capture the selector.',
+    status:
+      'Hover to aim. ↑ widens to the parent, ↓ narrows to the child, Enter confirms, Esc cancels.',
     buttons: buttons,
     onAction: (action) => finishWithAction(action)
   });
 
-  let previous = null;
-  const clearPrevious = () => {
-    if (!previous) return;
-    previous.element.style.outline = previous.outline;
-    previous.element.style.outlineOffset = previous.offset;
-    previous = null;
+  const marker = document.createElement('div');
+  marker.style.cssText =
+    'position:fixed;inset:0 auto auto 0;z-index:2147483646;pointer-events:none';
+  const markerRoot = marker.attachShadow({ mode: 'open' });
+  markerRoot.innerHTML =
+    '<style>' +
+    '.box{position:fixed;box-sizing:border-box;border:2px solid #fca311;' +
+    'background:rgba(252,163,17,.14);pointer-events:none}' +
+    '.sibling{position:fixed;box-sizing:border-box;border:1px dashed rgba(252,163,17,.7);' +
+    'background:rgba(252,163,17,.05);pointer-events:none}' +
+    '.chip{position:absolute;left:0;top:0;transform:translateY(-100%);display:flex;gap:8px;' +
+    'align-items:center;padding:3px 8px;background:#fca311;color:#241800;white-space:nowrap;' +
+    "font:600 10px/1.4 ui-monospace,'Cascadia Mono','Consolas',monospace;letter-spacing:.06em;" +
+    'max-width:70vw;overflow:hidden;text-overflow:ellipsis}' +
+    '.chip b{font-weight:700}' +
+    '</style><div class="box"><div class="chip"></div></div>';
+  const markerBox = markerRoot.querySelector('.box');
+  const markerChip = markerRoot.querySelector('.chip');
+  const siblingBoxes = [];
+  document.body.appendChild(marker);
+
+  let painting = 0;
+  const paintMarker = () => {
+    const element = activeTarget();
+    if (!element || !element.isConnected) {
+      markerBox.style.opacity = '0';
+    } else {
+      const rect = element.getBoundingClientRect();
+      markerBox.style.opacity = '1';
+      markerBox.style.left = rect.left + 'px';
+      markerBox.style.top = rect.top + 'px';
+      markerBox.style.width = rect.width + 'px';
+      markerBox.style.height = rect.height + 'px';
+      const clipped = rect.top < 22;
+      markerChip.style.top = clipped ? '100%' : '0';
+      markerChip.style.transform = clipped ? 'translateY(0)' : 'translateY(-100%)';
+      for (let index = 0; index < siblingBoxes.length; index += 1) {
+        const sibling = siblingBoxes[index];
+        if (!sibling.element.isConnected) {
+          sibling.node.style.opacity = '0';
+          continue;
+        }
+        const siblingRect = sibling.element.getBoundingClientRect();
+        sibling.node.style.opacity = '1';
+        sibling.node.style.left = siblingRect.left + 'px';
+        sibling.node.style.top = siblingRect.top + 'px';
+        sibling.node.style.width = siblingRect.width + 'px';
+        sibling.node.style.height = siblingRect.height + 'px';
+      }
+    }
+    painting = globalThis.requestAnimationFrame(paintMarker);
+  };
+
+  const clearSiblings = () => {
+    for (const sibling of siblingBoxes) sibling.node.remove();
+    siblingBoxes.length = 0;
   };
   const clear = () => {
-    clearPrevious();
+    globalThis.cancelAnimationFrame(painting);
+    clearSiblings();
+    marker.remove();
     panel.destroy();
+    document.removeEventListener('mousemove', hover, true);
     document.removeEventListener('mouseover', hover, true);
+    document.removeEventListener('keydown', key, true);
+    for (const name of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick']) {
+      document.removeEventListener(name, swallow, true);
+    }
     document.removeEventListener('click', click, true);
     delete scope.__intertelPickerCleanup;
   };
@@ -463,27 +513,6 @@ ${overlayShellSource}
       null
     );
   };
-  const hover = (event) => {
-    if (isPanelEvent(event)) return;
-    clearPrevious();
-    const target = resolveTarget(event.target);
-    if (!target) {
-      panel.setTarget('');
-      panel.setStatus(
-        'Move over another row or message so I can identify the shared panel.',
-        'warn'
-      );
-      return;
-    }
-    previous = {
-      element: target,
-      outline: target.style.outline,
-      offset: target.style.outlineOffset
-    };
-    target.style.outline = '3px solid #fca311';
-    target.style.outlineOffset = '1px';
-    panel.setTarget('Hovering ' + describeElement(target));
-  };
   const cssEscape = (value) =>
     globalThis.CSS && globalThis.CSS.escape
       ? globalThis.CSS.escape(value)
@@ -570,7 +599,13 @@ ${overlayShellSource}
         tag + '.' + stableClasses.slice(0, 3).map(cssEscape).join('.')
       );
     }
-    const unique = Array.from(new Set(candidates));
+    const unique = Array.from(new Set(candidates)).filter((selector) => {
+      try {
+        return element.matches(selector);
+      } catch (error) {
+        return false;
+      }
+    });
     if (!repeatableTarget) {
       const uniquelyMatching = unique
         .map((selector, index) => ({
@@ -601,37 +636,171 @@ ${overlayShellSource}
       })
       .map((item) => item.selector);
   };
+  const describeSelection = (element) => {
+    const selectors = selectorsFor(element);
+    const rect = element.getBoundingClientRect();
+    const size = Math.round(rect.width) + '×' + Math.round(rect.height);
+    if (selectors.length === 0) {
+      clearSiblings();
+      markerChip.innerHTML = '';
+      markerChip.append(describeElement(element) + '  ' + size + '  NO STABLE SELECTOR');
+      panel.setTarget(describeElement(element) + '  ' + KEY_HINT);
+      panel.setStatus(
+        'This element has no stable selector. Press ↑ to widen to the parent, or aim at a semantic element.',
+        'warn'
+      );
+      return null;
+    }
+    const matches = Array.from(document.querySelectorAll(selectors[0]));
+    clearSiblings();
+    for (const other of matches.slice(0, 60)) {
+      if (other === element) continue;
+      const node = document.createElement('div');
+      node.className = 'sibling';
+      markerRoot.appendChild(node);
+      siblingBoxes.push({ node: node, element: other });
+    }
+    markerChip.innerHTML = '';
+    const label = document.createElement('b');
+    label.textContent = describeElement(element);
+    const meta = document.createElement('span');
+    meta.textContent =
+      size + '  ·  ' + matches.length + (matches.length === 1 ? ' match' : ' matches');
+    markerChip.append(label, meta);
+    panel.setTarget(
+      describeElement(element) + '  ·  ' + matches.length + ' matching  ' + KEY_HINT
+    );
+    if (repeatableTarget && matches.length < 2) {
+      panel.setStatus(
+        'This step expects several matching items but only one is highlighted. Press ↑ to widen until every row is dashed.',
+        'warn'
+      );
+    } else if (!repeatableTarget && matches.length > 1) {
+      panel.setStatus(
+        'This step expects one item but ' + matches.length + ' are highlighted. Press ↓ to narrow.',
+        'warn'
+      );
+    } else {
+      panel.setStatus(
+        'Solid box is your target, dashed boxes are the others it matches. Enter or click to confirm.',
+        'ok'
+      );
+    }
+    return { selectors: selectors, count: matches.length };
+  };
+
+  let hovered = null;
+  let refined = null;
+  let described = null;
+  const activeTarget = () => refined || hovered;
+  const refresh = () => {
+    const element = activeTarget();
+    if (!element) {
+      described = null;
+      clearSiblings();
+      panel.setTarget('');
+      return;
+    }
+    described = describeSelection(element);
+  };
+  let lastRaw = null;
+  const hover = (event) => {
+    if (isPanelEvent(event) || event.target === lastRaw) return;
+    lastRaw = event.target;
+    const resolved = resolveTarget(event.target);
+    if (!resolved || resolved === hovered) return;
+    hovered = resolved;
+    refined = null;
+    refresh();
+  };
+  const key = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (guide.step > 1) finishWithAction('back');
+      else if (guide.optional) finishWithAction('skip');
+      else {
+        panel.setStatus(
+          'This is the first step and it is required, so there is nothing to go back to.',
+          'warn'
+        );
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      confirm();
+      return;
+    }
+    const widen = event.key === 'ArrowUp' || event.key === 'w' || event.key === 'W';
+    const narrow = event.key === 'ArrowDown' || event.key === 's' || event.key === 'S';
+    if (!widen && !narrow) return;
+    const element = activeTarget();
+    if (!element) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (widen) {
+      const parent = element.parentElement;
+      if (!parent || parent === document.body || parent === document.documentElement) {
+        panel.setStatus('That is already the outermost element worth selecting.', 'warn');
+        return;
+      }
+      refined = parent;
+    } else {
+      const child = Array.from(element.children).find((candidate) => {
+        const rect = candidate.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      if (!child) {
+        panel.setStatus('That element has no smaller part to narrow into.', 'warn');
+        return;
+      }
+      refined = child;
+    }
+    refresh();
+  };
+  const swallow = (event) => {
+    if (isPanelEvent(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const confirm = () => {
+    const element = activeTarget();
+    if (!element) {
+      panel.setStatus('Hover over the element you want before confirming.', 'warn');
+      return;
+    }
+    const selection = described || describeSelection(element);
+    if (!selection) return;
+    clear();
+    resolve({ action: 'select', selectors: selection.selectors, count: selection.count });
+  };
   const click = (event) => {
     if (isPanelEvent(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const resolvedTarget = resolveTarget(event.target);
-    if (!resolvedTarget) {
-      panel.setStatus(
-        'I could not identify a shared panel from that click. Try another row or message.',
-        'warn'
-      );
-      return;
+    const resolved = resolveTarget(event.target);
+    if (resolved && resolved !== activeTarget()) {
+      hovered = resolved;
+      refined = null;
+      refresh();
     }
-    const selectors = selectorsFor(resolvedTarget);
-    if (selectors.length === 0) {
-      panel.setStatus(
-        'That element has no safe reusable selector. Click a semantic parent or child instead.',
-        'warn'
-      );
-      return;
-    }
-    const count = document.querySelectorAll(selectors[0]).length;
-    clear();
-    resolve({ action: 'select', selectors, count });
+    confirm();
   };
   scope.__intertelPickerCleanup = clear;
+  paintMarker();
+  document.addEventListener('mousemove', hover, true);
   document.addEventListener('mouseover', hover, true);
+  document.addEventListener('keydown', key, true);
+  for (const name of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick']) {
+    document.addEventListener(name, swallow, true);
+  }
   document.addEventListener('click', click, true);
 })
 `;
 
-export async function installPicker(
+async function installPicker(
   page: Page,
   instruction: string,
   repeatable: boolean,
@@ -661,7 +830,7 @@ export async function installPicker(
 
 type CalibrationDialogAction = 'start' | 'accept' | 'retry' | 'back' | 'next' | 'clear' | 'finish';
 
-export async function showCalibrationDialog(
+async function showCalibrationDialog(
   page: Page,
   options: {
     title: string;
@@ -707,12 +876,11 @@ export async function calibrate(page: Page, config: AppConfig, logger: Logger): 
   const screenshotDirectory = path.join(config.screenshotDirectory, 'calibration');
   await ensureDirectory(screenshotDirectory);
 
-  // The operator navigates the application from this card, so it must survive page reloads.
   const startPrompt = await openPersistentPrompt<'start'>(page, {
     eyebrow: 'Calibration',
     badge: 'SETUP',
     title: 'Prepare Intertel for calibration',
-    note: '1. Navigate to the Facebook/Messenger inbox.\n2. Open one conversation so its messages are visible.\n3. Click Start calibration.',
+    note: '1. Navigate to the conversation inbox.\n2. Open one conversation so its messages are visible.\n3. Click Start calibration.',
     sketch: [
       frame(
         'Expected screen',
@@ -814,8 +982,6 @@ export async function calibrate(page: Page, config: AppConfig, logger: Logger): 
         }
         visited.delete(target.key);
       }
-      // Retry and clearing a required step both enter the picker below. The previous choice is
-      // retained during Retry and is replaced only after the operator accepts the new one.
     }
 
     selectionAttempts: while (true) {
@@ -841,17 +1007,17 @@ export async function calibrate(page: Page, config: AppConfig, logger: Logger): 
         continue calibrationSteps;
       }
 
+      let channelWarning = '';
       if (['currentChannel', 'channelIndicator'].includes(target.key)) {
         const evidence = await readVisibleChannelEvidence(page, picked.selectors);
         const channel = classifyChannel(...evidence);
-        if (channel !== 'facebook' && channel !== 'messenger') {
+        if (channel === 'unknown') {
           logger.warn(
             { field: target.key, matchCount: picked.count },
-            'That selection does not identify Facebook/Messenger. Select its visible label, icon, tooltip, or semantic parent.',
+            'The selection does not match a channel name this tool recognises; it will be recorded as unknown',
           );
-          instruction =
-            'This must identify Facebook or Messenger. Click its visible label, icon, or a surrounding element whose tooltip identifies it.';
-          continue selectionAttempts;
+          channelWarning =
+            '\n\nNote: this element does not read as a channel name this tool recognises, so records will carry the channel "unknown". That is fine for a channel it has not seen before. Retry only if you picked the wrong element, such as an unread-count badge.';
         }
       }
 
@@ -878,7 +1044,7 @@ export async function calibrate(page: Page, config: AppConfig, logger: Logger): 
       const confirmation = await showCalibrationDialog(page, {
         title: `Review: ${target.title}`,
         badge: `STEP ${guide.step} OF ${guide.total} · REVIEW`,
-        body: `${picked.count} matching element${picked.count === 1 ? '' : 's'} highlighted with dashed cyan outlines.\n\nKeep this if the highlighted area matches the visual guide. Otherwise retry or go back. Use Unselect highlight to clear the outlines and look at the screen underneath.${multiplicityWarning}`,
+        body: `${picked.count} matching element${picked.count === 1 ? '' : 's'} highlighted with dashed cyan outlines.\n\nKeep this if the highlighted area matches the visual guide. Otherwise retry or go back. Use Unselect highlight to clear the outlines and look at the screen underneath.${multiplicityWarning}${channelWarning}`,
         selector: primarySelector,
         buttons: [
           ...(targetIndex > 0

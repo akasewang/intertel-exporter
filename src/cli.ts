@@ -15,10 +15,7 @@ import {
 import { initialMonitorState, RunProgress } from './export/run-progress.js';
 import { requireAuthenticatedApp, waitForManualLogin } from './browser/session-manager.js';
 import { calibrate } from './calibration/calibrator.js';
-import {
-  assertFacebookSection,
-  readVisibleChannelEvidence,
-} from './calibration/channel-detector.js';
+import { classifyChannel, readVisibleChannelEvidence } from './calibration/channel-detector.js';
 import { requireLocator, validateCriticalSelectors } from './calibration/selector-validator.js';
 import {
   errorRecordSchema,
@@ -30,6 +27,7 @@ import {
 import { CheckpointStore } from './storage/checkpoint-store.js';
 import { RawStore } from './storage/raw-store.js';
 import { discoverConversations, openDiscoveredConversation } from './scraper/conversation-list.js';
+import { clearConversationRowTarget } from './scraper/dom-extract.js';
 import {
   detectOpenConversationChannel,
   refreshConversationSummary,
@@ -46,12 +44,8 @@ import {
   shouldRetryBrowserOperation,
 } from './utils/playwright-errors.js';
 
-// Every flush rewrites all four output formats for every record scraped so far, so a fixed
-// per-conversation interval turns quadratic on a long run. Flushing on a time budget keeps the
-// intermediate files fresh without letting export writes dominate the run.
 const EXPORT_FLUSH_INTERVAL_MS = 90_000;
 
-/** More tabs than this stops helping and starts looking like abuse of the application. */
 const MAX_CONCURRENCY = 6;
 
 async function wait(milliseconds: number): Promise<void> {
@@ -60,8 +54,8 @@ async function wait(milliseconds: number): Promise<void> {
 
 const program = new Command();
 program
-  .name('intertel-facebook-exporter')
-  .description('Read-only local Facebook/Messenger exporter for Intertel Conversa')
+  .name('intertel-exporter')
+  .description('Read-only local exporter for conversations in Intertel Conversa')
   .version('1.0.0');
 
 program
@@ -106,7 +100,6 @@ function addExportOptions(command: Command): Command {
     .option('--resume', 'resume the existing checkpoint', false)
     .option('--force', 'repeat completed conversations', false)
     .option('--retry-failed', 'only retry previously failed/partial conversations', false)
-    .option('--include-unverified', 'include conversations whose channel cannot be verified', false)
     .option('--download-attachments', 'download attachments to the output directory', false)
     .option('--max-list-scrolls <number>', 'conversation-list guard', (value) => Number(value))
     .option('--max-message-scrolls <number>', 'per-conversation history guard', (value) =>
@@ -141,7 +134,6 @@ function normalizeExportOptions(raw: Record<string, unknown>): ExportOptions {
     resume: raw.resume === true,
     force: raw.force === true,
     retryFailed: raw.retryFailed === true,
-    includeUnverified: raw.includeUnverified === true,
     downloadAttachments: raw.downloadAttachments === true,
     maxListScrolls: numeric(raw.maxListScrolls, config.MAX_LIST_SCROLLS, '--max-list-scrolls'),
     maxMessageScrolls: numeric(
@@ -187,7 +179,7 @@ function partialRaw(
   });
 }
 
-async function ensureFacebookViewIsReady(
+async function ensureConversationViewIsReady(
   page: import('playwright').Page,
   selectors: Awaited<ReturnType<typeof loadSelectors>>,
   headed: boolean,
@@ -198,7 +190,7 @@ async function ensureFacebookViewIsReady(
   } catch (initialError) {
     if (!headed) {
       throw new Error(
-        `The calibrated Facebook view is not visible in headless mode. Run a headed export first and leave the browser in the Facebook/Messenger section. Cause: ${
+        `The calibrated conversation view is not visible in headless mode. Run a headed export first and leave the browser in the desired section. Cause: ${
           initialError instanceof Error ? initialError.message : 'selector validation failed'
         }`,
       );
@@ -210,8 +202,8 @@ async function ensureFacebookViewIsReady(
     const panel = await openPersistentPrompt<'continue'>(page, {
       badge: 'ACTION NEEDED',
       badgeTone: 'optional',
-      title: 'Open the Facebook inbox',
-      note: '1. Navigate to the Facebook/Messenger section.\n2. Open one conversation so its messages are visible.\n3. Click Re-check and start export below.',
+      title: 'Open the conversation inbox',
+      note: '1. Navigate to the desired conversation section.\n2. Open one conversation so its messages are visible.\n3. Click Re-check and start export below.',
       status: 'The calibrated conversation regions are not visible on this screen yet.',
       buttons: [{ label: 'Re-check and start export', action: 'continue', kind: 'primary' }],
     });
@@ -225,7 +217,7 @@ async function ensureFacebookViewIsReady(
       return await validateCriticalSelectors(page, selectors);
     } catch (error) {
       throw new Error(
-        `The calibrated selectors still do not match after navigation. Run "npm run calibrate" again while the Facebook/Messenger list and an open conversation are visible. Cause: ${
+        `The calibrated selectors still do not match after navigation. Run "npm run calibrate" again while the conversation list and an open conversation are visible. Cause: ${
           error instanceof Error ? error.message : 'selector validation failed'
         }`,
       );
@@ -233,14 +225,6 @@ async function ensureFacebookViewIsReady(
   }
 }
 
-/**
- * Opens extra tabs on the same authenticated session for parallel scraping.
- *
- * A new tab starts wherever the application's URL takes it, which is not guaranteed to be the
- * Facebook inbox, so every tab has to prove it is on the calibrated list and on the right channel
- * before it is used. A tab that cannot is closed and the run simply continues with fewer — fewer
- * workers is slower, whereas a tab pointed at the wrong section would produce wrong data.
- */
 async function openWorkerTabs(
   context: import('playwright').BrowserContext,
   primary: import('playwright').Page,
@@ -260,13 +244,13 @@ async function openWorkerTabs(
       await page.waitForTimeout(config.DELAY_AFTER_NAVIGATION_MS);
       await requireLocator(page, selectors.conversationList, 'conversation list');
       await requireLocator(page, selectors.conversationCard, 'conversation cards');
-      assertFacebookSection(...(await readVisibleChannelEvidence(page, selectors.currentChannel)));
+      classifyChannel(...(await readVisibleChannelEvidence(page, selectors.currentChannel)));
       pages.push(page);
     } catch (error) {
       await page.close().catch(() => undefined);
       logger.warn(
         { tab: index + 1, reason: error instanceof Error ? error.message : 'unknown' },
-        'A parallel tab could not reach the calibrated Facebook inbox; continuing with fewer tabs',
+        'A parallel tab could not reach the calibrated inbox; continuing with fewer tabs',
       );
       break;
     }
@@ -277,7 +261,7 @@ async function openWorkerTabs(
 async function saveFailure(
   conversationId: string | null,
   stage: string,
-  status: 'failed' | 'partial' | 'skipped_whatsapp' | 'skipped_unverified',
+  status: 'failed' | 'partial',
   code: string,
   logger: Logger,
   checkpoint: CheckpointStore,
@@ -301,9 +285,8 @@ async function saveFailure(
     stage,
     status,
     code,
-    message: status.startsWith('skipped')
-      ? 'Conversation skipped by the Facebook-only channel safeguard.'
-      : 'The operation failed after controlled retries; customer message content was not logged.',
+    message:
+      'The operation failed after controlled retries; customer message content was not logged.',
     occurred_at: nowIso(),
     screenshot,
   });
@@ -318,7 +301,6 @@ async function saveFailure(
 
 async function runExport(options: ExportOptions): Promise<void> {
   const config = loadConfig();
-  // In headed mode the same redacted log lines are mirrored into the browser panel.
   const relay = options.headed ? createLogRelay() : null;
   const logger = createLogger(config, relay?.stream);
   const progress = new RunProgress();
@@ -328,11 +310,10 @@ async function runExport(options: ExportOptions): Promise<void> {
   const checkpoint = await CheckpointStore.open(config, options.resume);
   const rawStore = new RawStore(config);
   const browser = await openPersistentBrowser(config, logger, options.headed);
-  let detectedChannel = 'unverified';
+  let detectedChannel = 'unknown';
   let lastFlushedAt = Date.now();
   let flushInFlight: Promise<RunSummary> | null = null;
 
-  // Parallel workers can reach the flush interval at the same moment; they share one write.
   const writeCurrentExports = async (): Promise<RunSummary> => {
     if (flushInFlight) return flushInFlight;
     flushInFlight = writeExportsNow().finally(() => {
@@ -361,7 +342,7 @@ async function runExport(options: ExportOptions): Promise<void> {
 
   try {
     await requireAuthenticatedApp(browser.page, config, options.headed);
-    const selectorCounts = await ensureFacebookViewIsReady(
+    const selectorCounts = await ensureConversationViewIsReady(
       browser.page,
       selectors,
       options.headed,
@@ -373,13 +354,11 @@ async function runExport(options: ExportOptions): Promise<void> {
       browser.page,
       selectors.currentChannel,
     );
-    try {
-      detectedChannel = assertFacebookSection(...sectionEvidence);
-    } catch (error) {
-      throw new Error(
-        `The saved currentChannel selector matches ${selectorCounts.currentChannel ?? 0} element(s), but none of the visible matches identifies Facebook/Messenger. Run "npm run calibrate" again and select the actual Facebook/Messenger tab, label, icon, or its semantic parent. Cause: ${
-          error instanceof Error ? error.message : 'channel verification failed'
-        }`,
+    detectedChannel = classifyChannel(...sectionEvidence);
+    if (detectedChannel === 'unknown') {
+      logger.warn(
+        { matches: selectorCounts.currentChannel ?? 0 },
+        'The calibrated channel element does not identify a known channel; the export is recorded as unknown',
       );
     }
 
@@ -412,19 +391,12 @@ async function runExport(options: ExportOptions): Promise<void> {
       const retryIds = new Set([...snapshot.failed, ...snapshot.partial]);
       selected = selected.filter(({ id }) => retryIds.has(id));
     } else if (!options.force) {
-      const terminal = new Set([
-        ...snapshot.completed,
-        ...snapshot.skippedWhatsapp,
-        ...snapshot.skippedUnverified,
-      ]);
+      const terminal = new Set([...snapshot.completed]);
       selected = selected.filter(({ id }) => !terminal.has(id));
     }
     if (options.limit !== undefined) selected = selected.slice(0, options.limit);
     await progress.planned(selected.length);
 
-    // Each worker owns one tab of the same authenticated session and pulls the next conversation
-    // as it frees up. Scraping is mostly waiting for Intertel to render, so overlapping that wait
-    // is the only remaining way to make a long run finish sooner.
     const workerPages = await openWorkerTabs(
       browser.context,
       browser.page,
@@ -442,9 +414,6 @@ async function runExport(options: ExportOptions): Promise<void> {
     const takeNext = (): number => (cursor < selected.length ? cursor++ : -1);
 
     const runWorker = async (page: import('playwright').Page): Promise<void> => {
-      // The panel narrates one tab — the one the operator is looking at — while the counters
-      // aggregate every worker. Letting all tabs write the title and the message stream would
-      // interleave unrelated conversations into a single view.
       const narrates = page === browser.page;
       for (let index = takeNext(); index !== -1; index = takeNext()) {
         const conversation = selected[index]!;
@@ -460,7 +429,7 @@ async function runExport(options: ExportOptions): Promise<void> {
           );
         }
         try {
-          const row = await retry(
+          await retry(
             async () =>
               openDiscoveredConversation(
                 page,
@@ -468,6 +437,7 @@ async function runExport(options: ExportOptions): Promise<void> {
                 selectors,
                 config,
                 options.maxListScrolls,
+                logger,
               ),
             {
               attempts: 2,
@@ -480,36 +450,15 @@ async function runExport(options: ExportOptions): Promise<void> {
               },
             },
           );
-          if (options.headed) await markExportTarget(page, row);
+          if (narrates && options.headed) {
+            await markExportTarget(
+              page,
+              conversation,
+              selectors,
+              `EXPORTING ${index + 1}/${selected.length} · ${conversation.contactName ?? conversation.id}`,
+            );
+          }
           const channel = await detectOpenConversationChannel(page, conversation, selectors);
-          if (channel === 'whatsapp') {
-            await saveFailure(
-              conversation.id,
-              'channel-verification',
-              'skipped_whatsapp',
-              'WHATSAPP_BLOCKED',
-              logger,
-              checkpoint,
-              config,
-            );
-            await checkpoint.mark(conversation.id, 'skippedWhatsapp');
-            await progress.finishConversation('skipped', 0);
-            continue;
-          }
-          if (channel === 'unverified' && !options.includeUnverified) {
-            await saveFailure(
-              conversation.id,
-              'channel-verification',
-              'skipped_unverified',
-              'CHANNEL_UNVERIFIED',
-              logger,
-              checkpoint,
-              config,
-            );
-            await checkpoint.mark(conversation.id, 'skippedUnverified');
-            await progress.finishConversation('skipped', 0);
-            continue;
-          }
           const { raw, duplicatesRemoved } = await retry(
             async () =>
               scrapeOpenConversation(
@@ -523,8 +472,6 @@ async function runExport(options: ExportOptions): Promise<void> {
                 options.downloadAttachments,
                 options.outputDirectory,
                 async (messages) => rawStore.save(partialRaw(conversation, channel, messages)),
-                // Headed runs mirror each cycle: the panel lists what was just read and the rows
-                // themselves flash in the page.
                 options.headed
                   ? (messages) => {
                       if (narrates) void progress.capturing(messages);
@@ -598,13 +545,15 @@ async function runExport(options: ExportOptions): Promise<void> {
       }
     };
 
-    // One rejecting worker must not leave the others running, so failures surface together.
     const results = await Promise.allSettled(workerPages.map((page) => runWorker(page)));
     for (const page of workerPages.slice(1)) await page.close().catch(() => undefined);
     const failure = results.find((result) => result.status === 'rejected');
     if (failure && failure.status === 'rejected') throw failure.reason;
 
-    if (options.headed && !browser.page.isClosed()) await clearExportMark(browser.page);
+    if (options.headed && !browser.page.isClosed()) {
+      await clearExportMark(browser.page);
+      await clearConversationRowTarget(browser.page);
+    }
     const summary = await writeCurrentExports();
     await progress.finished(summary.completeness_status);
     logger.info(
@@ -615,19 +564,14 @@ async function runExport(options: ExportOptions): Promise<void> {
         completed: summary.conversations_completed,
         partial: summary.conversations_partial,
         failed: summary.conversations_failed,
-        skippedWhatsapp: summary.conversations_skipped_whatsapp,
-        skippedUnverified: summary.conversations_skipped_unverified,
         messages: summary.messages_exported,
       },
       summary.completeness_status === 'complete'
         ? 'Export completed and passed completeness checks'
         : 'Export files were generated but completeness checks report an incomplete export',
     );
-    // Leaves the finished panel on screen long enough to be read before the window closes.
     if (options.headed && !browser.page.isClosed()) await wait(2_500);
   } catch (error) {
-    // A failure outside the per-conversation loop (discovery, channel checks) must not leave the
-    // panel claiming the run is still going.
     await progress.failed(error instanceof Error ? error.message : 'The export stopped early.');
     if (options.headed && !browser.page.isClosed()) await wait(1_500);
     throw error;
@@ -655,7 +599,7 @@ program
       checkpoint.snapshot(),
       records,
       checkpoint.snapshot().updatedAt,
-      records[0]?.conversation.channel ?? 'unverified',
+      records[0]?.conversation.channel ?? 'unknown',
     );
     const output = path.resolve(String(options.outputDirectory ?? config.defaultOutputDirectory));
     await exportAll(output, store, checkpoint.snapshot(), summary, records);

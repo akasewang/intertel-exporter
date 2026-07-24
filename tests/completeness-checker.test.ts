@@ -20,6 +20,8 @@ function completeCheckpoint(): Checkpoint {
         href: null,
         stableAttributes: {},
         contactName: 'Contact',
+        previewText: null,
+        occurrence: 0,
         channelHint: 'Facebook',
         discoveredAt: '2025-01-01T12:00:00.000Z',
       },
@@ -27,8 +29,6 @@ function completeCheckpoint(): Checkpoint {
     completed: ['conversation-1'],
     partial: [],
     failed: [],
-    skippedWhatsapp: [],
-    skippedUnverified: [],
     pending: [],
     errors: [],
     duplicateMessagesRemoved: 0,
@@ -38,37 +38,25 @@ function completeCheckpoint(): Checkpoint {
 describe('completeness checks', () => {
   it('cannot report complete when a checkpointed completion has no stored record', () => {
     const checkpoint = completeCheckpoint();
-    const summary = buildRunSummary(checkpoint, [], '2025-01-01T12:00:00.000Z', 'facebook');
 
+    const summary = buildRunSummary(checkpoint, [], '2025-01-01T12:00:00.000Z', 'facebook');
     expect(summary.completeness_status).toBe('incomplete');
     expect(summary.warnings.join(' ')).toMatch(/no stored conversation/i);
     expect(validateRecords([], checkpoint).join(' ')).toMatch(/no stored conversation record/i);
   });
-
-  it('treats an unverified skipped conversation as incomplete evidence', () => {
-    const checkpoint = completeCheckpoint();
-    checkpoint.completed = [];
-    checkpoint.skippedUnverified = ['conversation-1'];
-    const summary = buildRunSummary(checkpoint, [], '2025-01-01T12:00:00.000Z', 'facebook');
-
-    expect(summary.completeness_status).toBe('incomplete');
-    expect(summary.warnings.join(' ')).toMatch(/channel was unverified/i);
-  });
-
   it('does not export an older stored record for a conversation that failed in this run', () => {
     const checkpoint = completeCheckpoint();
     checkpoint.completed = [];
     checkpoint.failed = ['conversation-1'];
-
     expect(recordsForCheckpoint(checkpoint, [fixtureRawConversation()])).toEqual([]);
   });
-
   it('reports partial, failed, and pending checkpoint work during validation', () => {
     const checkpoint = completeCheckpoint();
     checkpoint.completed = [];
     checkpoint.partial = ['conversation-1'];
     checkpoint.failed = ['conversation-2'];
     checkpoint.pending = ['conversation-3'];
+
     const record = fixtureRawConversation();
     record.conversation.is_complete = false;
 

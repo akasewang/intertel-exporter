@@ -29,7 +29,6 @@ export interface LogEntry {
   message: string;
 }
 
-/** Receives every emitted log line, already redacted by pino. */
 export type LogListener = (entry: LogEntry) => void;
 
 function levelName(value: unknown): LogLevelName {
@@ -40,10 +39,6 @@ function levelName(value: unknown): LogLevelName {
   return 'info';
 }
 
-/**
- * Fans the same redacted log lines out to a listener so the browser panel can show them. The
- * relay parses pino's own JSON output, which means nothing bypasses the redaction rules.
- */
 export function createLogRelay(): { stream: Writable; listen: (listener: LogListener) => void } {
   let listener: LogListener | null = null;
   const stream = new Writable({
@@ -59,7 +54,7 @@ export function createLogRelay(): { stream: Writable; listen: (listener: LogList
               message: typeof parsed.msg === 'string' ? parsed.msg : line,
             });
           } catch {
-            /* a line that is not JSON is simply not mirrored */
+            continue;
           }
         }
       }
@@ -82,8 +77,6 @@ export function createLogger(config: AppConfig, relay?: Writable) {
     timestamp: pino.stdTimeFunctions.isoTime,
   };
   if (!relay) return pino(options);
-  // Each destination needs the configured level explicitly: multistream defaults a stream to
-  // "info", which would silently drop debug lines from the terminal as well as the panel.
   return pino(
     options,
     pino.multistream([

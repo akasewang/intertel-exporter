@@ -1,9 +1,9 @@
 {
-  "name": "intertel-facebook-exporter",
+  "name": "intertel-exporter",
   "version": "1.0.0",
   "license": "MIT",
   "private": true,
-  "description": "Read-only local exporter for Facebook/Messenger conversations in Intertel Conversa",
+  "description": "Read-only local exporter for conversations in Intertel Conversa",
   "type": "module",
   "engines": {
     "node": ">=20"

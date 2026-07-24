@@ -4,7 +4,7 @@ import type { MessageRecord } from '../types.js';
 
 const MAX_LOG_LINES = 30;
 const MAX_STREAM_ROWS = 6;
-export const WORKBOOK_FILE = 'intertel-facebook-export.xlsx';
+const WORKBOOK_FILE = 'intertel-export.xlsx';
 
 export type ConversationOutcome = 'completed' | 'partial' | 'failed' | 'skipped';
 
@@ -48,11 +48,6 @@ function messageTime(message: MessageRecord): string {
   return (message.timestamp_raw ?? '').slice(0, 5) || '--:--';
 }
 
-/**
- * Owns everything the operator sees about a run: the counters, what has reached the workbook and
- * the tail of the log. It works with or without an attached browser panel so a headless export
- * follows exactly the same code path.
- */
 export class RunProgress {
   private state: ExportMonitorState = initialMonitorState();
   private monitor: ExportMonitorHandle | null = null;
@@ -125,13 +120,11 @@ export class RunProgress {
     });
   }
 
-  /** Records that the run is using more than one tab, so the panel can say so. */
   async parallel(tabs: number): Promise<void> {
     this.tabs = tabs;
     await this.push({ status: `Scraping ${tabs} conversations at a time, one per tab.` });
   }
 
-  /** Called as a conversation is opened; `index` is zero-based. */
   async startConversation(index: number, label: string, conversationId: string): Promise<void> {
     await this.push({
       badge: 'EXPORTING',
@@ -146,7 +139,6 @@ export class RunProgress {
     });
   }
 
-  /** Shows the newest messages read out of the open conversation as they are captured. */
   async capturing(messages: MessageRecord[]): Promise<void> {
     const tail = messages.slice(-MAX_STREAM_ROWS);
     await this.push({
@@ -197,7 +189,7 @@ export class RunProgress {
       title: status === 'complete' ? 'Export complete' : 'Export finished with gaps',
       note:
         status === 'complete'
-          ? 'Every discovered Facebook conversation was exported.'
+          ? 'Every discovered conversation was exported.'
           : 'Check the Errors sheet and the run summary before using this export.',
       status: 'You can close this window; the files are already written.',
       statusTone: status === 'complete' ? 'muted' : 'warn',

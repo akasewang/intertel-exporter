@@ -6,7 +6,7 @@ import type { RawMessageRow } from './dom-extract.js';
 
 type SenderRole = typeof senderRoleSchema._type;
 
-export function inferSenderRole(
+function inferSenderRole(
   rowMetadata: string,
   senderName: string | null,
   horizontalRatio: number | null = null,
@@ -42,7 +42,6 @@ function inferMessageType(
   return 'unknown';
 }
 
-/** Turns one extracted row into a validated record. Pure: the DOM work already happened. */
 export function buildMessageRecord(
   row: RawMessageRow,
   conversationId: string,

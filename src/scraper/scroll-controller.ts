@@ -33,14 +33,6 @@ export async function scrollTo(container: Locator, top: number): Promise<void> {
   }, top);
 }
 
-/**
- * Waits until the container stops changing.
- *
- * This used to poll from Node, which cost at least two full round trips of `delayMs` each even
- * when the application had already finished rendering. A MutationObserver inside the page settles
- * as soon as the DOM goes quiet, so a fast application costs one quiet window instead of a fixed
- * multiple of the poll delay.
- */
 export async function waitForDomStability(
   container: Locator,
   delayMs: number,
@@ -80,11 +72,6 @@ export async function waitForDomStability(
     .catch(() => undefined);
 }
 
-/**
- * Waits until the container has changed and then gone quiet, or until the budget runs out. Used
- * after opening a conversation so the scraper never reads the previous conversation's messages,
- * without paying a fixed sleep when the application is fast.
- */
 export async function waitForContentChange(
   container: Locator,
   quietMs: number,

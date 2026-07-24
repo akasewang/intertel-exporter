@@ -1,61 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { Locator, Page } from 'playwright';
-import type { SelectorConfig } from '../types.js';
-import { firstWorkingLocator } from '../calibration/selector-validator.js';
+import type { Page } from 'playwright';
 import { ensureDirectory, safeFilename } from '../utils/files.js';
-
-export interface ParsedAttachments {
-  urls: string[];
-  names: string[];
-  inferredTypes: string[];
-}
-
-export async function parseAttachments(
-  row: Locator,
-  selectors: SelectorConfig,
-): Promise<ParsedAttachments> {
-  const match = await firstWorkingLocator(row, selectors.attachment);
-  if (!match) return { urls: [], names: [], inferredTypes: [] };
-  const entries = await match.locator.evaluateAll((elements) =>
-    elements.map((element) => {
-      const html = element as HTMLElement;
-      const anchor = html.closest('a') ?? html.querySelector('a');
-      const media = html.matches('img,video,audio') ? html : html.querySelector('img,video,audio');
-      const rawUrl =
-        anchor?.getAttribute('href') ??
-        media?.getAttribute('src') ??
-        html.getAttribute('data-url') ??
-        '';
-      let url = rawUrl;
-      try {
-        if (rawUrl) url = new URL(rawUrl, document.baseURI).href;
-      } catch {
-        // Preserve an unusual source value rather than dropping the attachment.
-      }
-      let urlName = '';
-      try {
-        urlName = decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '');
-      } catch {
-        // The calibrated element may contain a non-URL data attribute.
-      }
-      return {
-        url,
-        name:
-          anchor?.getAttribute('download') ??
-          media?.getAttribute('alt') ??
-          html.getAttribute('aria-label') ??
-          urlName,
-        type: media?.tagName.toLowerCase() ?? (anchor ? 'file' : 'unknown'),
-      };
-    }),
-  );
-  return {
-    urls: [...new Set(entries.map(({ url }) => url).filter(Boolean))],
-    names: [...new Set(entries.map(({ name }) => name).filter(Boolean))],
-    inferredTypes: entries.map(({ type }) => type),
-  };
-}
 
 export async function downloadAttachments(
   page: Page,
