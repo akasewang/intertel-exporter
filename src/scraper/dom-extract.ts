@@ -24,6 +24,15 @@ export interface RawConversationCard {
   channelHint: string | null;
 }
 
+export interface ConversationCardsResult {
+  selector: string | null;
+  cards: RawConversationCard[];
+  reportedTotal: number | null;
+  reportedTotalIsAuthoritative: boolean;
+  renderedCardHeight: number;
+  listScrollHeight: number;
+}
+
 export interface ConversationMetadata {
   title: string | null;
   status: string | null;
@@ -42,9 +51,13 @@ export const helpersSource = `
   };
   const visibleMatches = (scope, selectorList) => {
     for (const selector of selectorList || []) {
-      let found = null;
+      let found = [];
       try {
-        found = scope.querySelectorAll(selector);
+        if (scope.matches && scope.matches(selector)) {
+          found.push(scope);
+        }
+        const descendants = scope.querySelectorAll(selector);
+        for (let i = 0; i < descendants.length; i++) found.push(descendants[i]);
       } catch (error) {
         continue;
       }
@@ -176,19 +189,89 @@ const conversationCardsScript = `
 ${helpersSource}
 ${cardIdentitySource}
   const listMatch = visibleMatches(document.body, spec.listSelectors);
-  if (!listMatch) return { selector: null, cards: [] };
+  if (!listMatch) {
+    return {
+      selector: null,
+      cards: [],
+      reportedTotal: null,
+      reportedTotalIsAuthoritative: false,
+      renderedCardHeight: 0,
+      listScrollHeight: 0
+    };
+  }
+  const parseCount = (value) => {
+    const raw = (value || '').trim();
+    const normalized = /^\\d+$/.test(raw)
+      ? raw
+      : /^\\d{1,3}(?:[,.\\s]\\d{3})+$/.test(raw)
+        ? raw.replace(/[,.\\s]/g, '')
+        : '';
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  };
+  const authoritativeTotals = [];
+  const candidateTotals = [];
+  for (const attribute of ['aria-rowcount', 'aria-setsize']) {
+    const value = parseCount(listMatch.nodes[0].getAttribute(attribute));
+    if (value !== null) authoritativeTotals.push(value);
+  }
+  for (const attribute of [
+    'data-total',
+    'data-total-count',
+    'data-row-count',
+    'data-item-count'
+  ]) {
+    const value = parseCount(listMatch.nodes[0].getAttribute(attribute));
+    if (value !== null) candidateTotals.push(value);
+  }
   const cardMatch = visibleMatches(listMatch.nodes[0], spec.cardSelectors);
-  if (!cardMatch) return { selector: null, cards: [] };
+  if (!cardMatch) {
+    const reportedTotalIsAuthoritative = authoritativeTotals.length > 0;
+    const plausibleTotals = reportedTotalIsAuthoritative
+      ? authoritativeTotals
+      : candidateTotals;
+    return {
+      selector: plausibleTotals.length > 0 ? spec.cardSelectors[0] || null : null,
+      cards: [],
+      reportedTotal: plausibleTotals.length > 0 ? Math.max(...plausibleTotals) : null,
+      reportedTotalIsAuthoritative: reportedTotalIsAuthoritative,
+      renderedCardHeight: 0,
+      listScrollHeight: listMatch.nodes[0].scrollHeight
+    };
+  }
   const cards = [];
+  let renderedCardHeight = 0;
   const seenNames = new Map();
+  const listRect = listMatch.nodes[0].getBoundingClientRect();
   for (let index = 0; index < cardMatch.nodes.length; index += 1) {
     const card = cardMatch.nodes[index];
+    renderedCardHeight += card.getBoundingClientRect().height;
     const anchor = card.matches('a') ? card : card.querySelector('a');
     const attributes = {};
-    for (const name of ['data-conversation-id', 'data-contact-id', 'data-id', 'id']) {
+    for (const name of [
+      'data-conversation-id',
+      'data-chat-id',
+      'data-thread-id',
+      'data-ticket-id',
+      'data-contact-id',
+      'data-id',
+      'data-key',
+      'data-uuid',
+      'data-index',
+      'data-row-index',
+      'aria-posinset',
+      'id'
+    ]) {
       const value = card.getAttribute(name);
       if (value) attributes[name] = value;
     }
+    const cardRect = card.getBoundingClientRect();
+    attributes['layout-position'] = String(
+      Math.round(listMatch.nodes[0].scrollTop + cardRect.top - listRect.top)
+    );
+    const setSize = parseCount(card.getAttribute('aria-setsize'));
+    if (setSize !== null) authoritativeTotals.push(setSize);
     const identity = cardIdentity(card, spec.titleSelectors);
     const key = normalizeIdentity(identity.name);
     const occurrence = seenNames.get(key) || 0;
@@ -204,7 +287,22 @@ ${cardIdentitySource}
       channelHint: readText(card, spec.channelSelectors, [])
     });
   }
-  return { selector: cardMatch.selector, cards: cards };
+  const plausibleAuthoritativeTotals = authoritativeTotals.filter(
+    (total) => total >= cards.length
+  );
+  const plausibleCandidateTotals = candidateTotals.filter((total) => total >= cards.length);
+  const reportedTotalIsAuthoritative = plausibleAuthoritativeTotals.length > 0;
+  const plausibleTotals = reportedTotalIsAuthoritative
+    ? plausibleAuthoritativeTotals
+    : plausibleCandidateTotals;
+  return {
+    selector: cardMatch.selector,
+    cards: cards,
+    reportedTotal: plausibleTotals.length > 0 ? Math.max(...plausibleTotals) : null,
+    reportedTotalIsAuthoritative: reportedTotalIsAuthoritative,
+    renderedCardHeight: renderedCardHeight,
+    listScrollHeight: listMatch.nodes[0].scrollHeight
+  };
 }
 `;
 
@@ -219,17 +317,55 @@ ${cardIdentitySource}
   const wantedName = normalizeIdentity(spec.contactName);
   const wantedPreview = normalizeIdentity(spec.previewText);
   const seenNames = new Map();
+  let renderedCardHeight = 0;
+  for (const card of cardMatch.nodes) renderedCardHeight += card.getBoundingClientRect().height;
+  const likelyVirtualized =
+    cardMatch.nodes.length > 0 &&
+    listMatch.nodes[0].scrollHeight > Math.max(renderedCardHeight * 1.5, 1);
+  const hasGlobalPosition =
+    Boolean(spec.stableAttributes && spec.stableAttributes['aria-posinset']) ||
+    Boolean(spec.stableAttributes && spec.stableAttributes['data-row-index']) ||
+    Boolean(spec.stableAttributes && spec.stableAttributes['data-index']) ||
+    Boolean(spec.stableAttributes && spec.stableAttributes['layout-position']);
   let best = null;
   for (let index = 0; index < cardMatch.nodes.length; index += 1) {
     const card = cardMatch.nodes[index];
     const anchor = card.matches('a') ? card : card.querySelector('a');
     const href = anchor ? anchor.getAttribute('href') : null;
-    const identities = [
-      card.getAttribute('data-conversation-id'),
-      card.getAttribute('data-id'),
-      card.getAttribute('id'),
-      href
+    const strongAttributeNames = [
+      'data-conversation-id',
+      'data-chat-id',
+      'data-thread-id',
+      'data-ticket-id',
+      'data-id',
+      'data-key',
+      'data-uuid',
+      'id'
     ];
+    const positionAttributeNames = ['aria-posinset', 'data-row-index', 'data-index'];
+    const strongAttributeMatches = strongAttributeNames.some(
+      (attribute) =>
+        spec.stableAttributes &&
+        spec.stableAttributes[attribute] &&
+        card.getAttribute(attribute) === spec.stableAttributes[attribute]
+    );
+    const positionMatches = positionAttributeNames.some(
+      (attribute) =>
+        spec.stableAttributes &&
+        spec.stableAttributes[attribute] &&
+        card.getAttribute(attribute) === spec.stableAttributes[attribute]
+    );
+    const wantedLayoutPosition = Number(
+      spec.stableAttributes && spec.stableAttributes['layout-position']
+    );
+    const cardRect = card.getBoundingClientRect();
+    const listRect = listMatch.nodes[0].getBoundingClientRect();
+    const currentLayoutPosition = Math.round(
+      listMatch.nodes[0].scrollTop + cardRect.top - listRect.top
+    );
+    const layoutPositionMatches =
+      Number.isFinite(wantedLayoutPosition) &&
+      Math.abs(currentLayoutPosition - wantedLayoutPosition) <= 2;
     const identity = cardIdentity(card, spec.titleSelectors);
     const name = normalizeIdentity(identity.name);
     const occurrence = seenNames.get(name) || 0;
@@ -237,7 +373,7 @@ ${cardIdentitySource}
 
     let score = 0;
     let basis = '';
-    if (spec.id && identities.indexOf(spec.id) !== -1) {
+    if (strongAttributeMatches) {
       score = 100;
       basis = 'attribute';
     } else if (spec.href && href === spec.href) {
@@ -246,7 +382,10 @@ ${cardIdentitySource}
     } else if (wantedName && name === wantedName) {
       const previewMatches = Boolean(wantedPreview) && normalizeIdentity(identity.preview) === wantedPreview;
       const occurrenceMatches = occurrence === spec.occurrence;
-      if (previewMatches && occurrenceMatches) {
+      if (positionMatches || layoutPositionMatches) {
+        score = 90;
+        basis = 'global position';
+      } else if (previewMatches && occurrenceMatches) {
         score = 80;
         basis = 'name and preview';
       } else if (previewMatches) {
@@ -265,11 +404,31 @@ ${cardIdentitySource}
     }
   }
   if (!best) return null;
-  if (best.score === 40 && (seenNames.get(wantedName) || 0) !== 1) return null;
+  const matchingNameCount = seenNames.get(wantedName) || 0;
+  // A per-render occurrence is not a global position in a virtualized list.
+  // Do not let it select the wrong duplicate before the real positional row
+  // has been scrolled into view.
+  if (
+    best.score <= 60 &&
+    (matchingNameCount !== 1 || (likelyVirtualized && hasGlobalPosition))
+  ) {
+    return null;
+  }
   for (const stale of document.querySelectorAll('[${ROW_TARGET_ATTRIBUTE}]')) {
     stale.removeAttribute('${ROW_TARGET_ATTRIBUTE}');
   }
-  cardMatch.nodes[best.index].setAttribute('${ROW_TARGET_ATTRIBUTE}', '1');
+  const chosen = cardMatch.nodes[best.index];
+  chosen.setAttribute('${ROW_TARGET_ATTRIBUTE}', '1');
+  if (spec.activate) {
+    // Open the row in the same evaluate that found it. A virtualized list
+    // re-renders on scroll, so letting Playwright auto-scroll before clicking
+    // would detach this element first. element.click() also drives anchor
+    // navigation and framework click handlers, unlike a dispatched event.
+    const clickable = chosen.matches('a, button, [role="button"], [role="link"]')
+      ? chosen
+      : chosen.querySelector('a, button, [role="button"], [role="link"]') || chosen;
+    clickable.click();
+  }
   return best;
 }
 `;
@@ -296,18 +455,20 @@ export async function findConversationRow(
   selectors: SelectorConfig,
   target: Pick<
     DiscoveredConversation,
-    'id' | 'href' | 'contactName' | 'previewText' | 'occurrence'
+    'href' | 'stableAttributes' | 'contactName' | 'previewText' | 'occurrence'
   >,
+  activate = false,
 ): Promise<ConversationRowMatch | null> {
   const spec = JSON.stringify({
     listSelectors: selectors.conversationList,
     cardSelectors: selectors.conversationCard,
     titleSelectors: selectors.conversationTitle,
-    id: target.id,
     href: target.href,
+    stableAttributes: target.stableAttributes,
     contactName: target.contactName,
     previewText: target.previewText,
     occurrence: target.occurrence,
+    activate,
   });
   return page.evaluate<ConversationRowMatch | null>(`(${findRowScript})(${spec})`);
 }
@@ -379,7 +540,7 @@ ${helpersSource}
       const observer = new MutationObserver(() => {
         lastChange = Date.now();
       });
-      observer.observe(history, { childList: true, subtree: true, characterData: true });
+      observer.observe(history, { childList: true, subtree: true });
       const timer = setInterval(() => {
         if (history.scrollHeight !== lastHeight) {
           lastHeight = history.scrollHeight;
@@ -402,8 +563,18 @@ ${helpersSource}
   if (rowMatch) {
     const historyRect = history.getBoundingClientRect();
     for (const row of rowMatch.nodes) {
+      const positionId =
+        row.getAttribute('aria-posinset') ||
+        row.getAttribute('data-row-index') ||
+        row.getAttribute('data-index');
       const stableId =
-        row.getAttribute('data-message-id') || row.getAttribute('data-id') || row.id || null;
+        row.getAttribute('data-message-id') ||
+        row.getAttribute('data-event-id') ||
+        row.getAttribute('data-id') ||
+        row.getAttribute('data-key') ||
+        row.getAttribute('data-uuid') ||
+        row.id ||
+        (positionId ? 'position:' + positionId : null);
       if (stableId && known.has(stableId)) {
         rows.push({ knownId: stableId });
         continue;
@@ -432,7 +603,7 @@ ${helpersSource}
         stableId: stableId,
         text: texts.join('\\n'),
         timestampRaw: readText(row, spec.timestampSelectors, spec.timestampAttributes),
-        senderName: readText(row, spec.senderSelectors, []),
+        senderName: readText(row, spec.senderSelectors, ['data-sender', 'data-author', 'data-name']),
         metadata: metadata,
         horizontalRatio: horizontalRatio,
         attachmentUrls: attachments.urls,
@@ -492,16 +663,14 @@ const TIMESTAMP_ATTRIBUTES = ['datetime', 'data-timestamp', 'title', 'aria-label
 export async function extractConversationCards(
   page: Page,
   selectors: SelectorConfig,
-): Promise<{ selector: string | null; cards: RawConversationCard[] }> {
+): Promise<ConversationCardsResult> {
   const spec = JSON.stringify({
     listSelectors: selectors.conversationList,
     cardSelectors: selectors.conversationCard,
     titleSelectors: selectors.conversationTitle,
     channelSelectors: selectors.channelIndicator,
   });
-  return page.evaluate<{ selector: string | null; cards: RawConversationCard[] }>(
-    `(${conversationCardsScript})(${spec})`,
-  );
+  return page.evaluate<ConversationCardsResult>(`(${conversationCardsScript})(${spec})`);
 }
 
 export async function extractConversationMetadata(

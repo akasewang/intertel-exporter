@@ -5,17 +5,14 @@ import type { MessageRecord, SelectorConfig } from '../types.js';
 import { requireLocator } from '../calibration/selector-validator.js';
 import { advanceHistoryCycle, isKnownRow } from './dom-extract.js';
 import { buildMessageRecord, deduplicateMessages } from './message-parser.js';
-import { scrollTo, waitForDomStability } from './scroll-controller.js';
+import {
+  containsTemporaryApplicationError,
+  scrollTo,
+  waitForDomStability,
+} from './scroll-controller.js';
 
 const PROGRESS_SAVE_INTERVAL_MS = 3_000;
 const HISTORY_SETTLE_CEILING_MS = 4_000;
-
-const TEMPORARY_ERROR_PATTERN =
-  /\b(?:rate limit|too many requests|temporar(?:y|ily)|error temporal|int[eé]ntalo de nuevo|429)\b/i;
-
-function temporaryErrorText(alerts: string[]): boolean {
-  return alerts.some((text) => TEMPORARY_ERROR_PATTERN.test(text));
-}
 
 export interface HistoryResult {
   messages: MessageRecord[];
@@ -38,6 +35,10 @@ export async function loadCompleteMessageHistory(
 ): Promise<HistoryResult> {
   const history = (await requireLocator(page, selectors.messageHistory, 'message history')).first();
   await requireLocator(history, selectors.messageRow, 'message rows');
+  // A retry or a restored browser session can leave the panel at any point in
+  // the transcript. Establish the newest edge first, then walk backwards.
+  await scrollTo(history, Number.MAX_SAFE_INTEGER);
+  await waitForDomStability(history, config.DELAY_AFTER_SCROLL_MS);
   const collected = new Map<string, MessageRecord>();
   let orderedIds: string[] = [];
   let stableCycles = 0;
@@ -49,6 +50,7 @@ export async function loadCompleteMessageHistory(
   let cycles = 0;
   let reachedTop = false;
   let stalledBeforeTop = false;
+  let historyUnavailable = false;
   let lastSavedSize = 0;
   let lastSavedAt = 0;
   let keepsRenderedRows = true;
@@ -60,12 +62,15 @@ export async function loadCompleteMessageHistory(
       scroll: scrollMode,
       quietMs: config.DELAY_AFTER_SCROLL_MS,
       maximumWaitMs: HISTORY_SETTLE_CEILING_MS,
-      knownIds: [...collected.keys()],
+      knownIds: [...previousVisibleIds],
     });
-    if (!cycle) break;
+    if (!cycle) {
+      historyUnavailable = true;
+      break;
+    }
     scrollMode = keepsRenderedRows ? 'top' : 'up';
 
-    if (temporaryErrorText(cycle.alerts)) {
+    if (containsTemporaryApplicationError(cycle.alerts)) {
       temporaryErrorPauses += 1;
       if (temporaryErrorPauses > 4) {
         throw new Error('The application temporary-error notice did not clear after 60 seconds.');
@@ -81,11 +86,19 @@ export async function loadCompleteMessageHistory(
     temporaryErrorPauses = 0;
 
     const visible: MessageRecord[] = [];
+    const fallbackOccurrences = new Map<string, number>();
     for (const [index, row] of cycle.rows.entries()) {
-      const message = isKnownRow(row)
+      let message = isKnownRow(row)
         ? collected.get(row.knownId)
         : buildMessageRecord(row, conversationId, channel, config, collected.size + index);
       if (!message) continue;
+      if (!isKnownRow(row) && message.message_id.startsWith('fallback-')) {
+        const occurrence = fallbackOccurrences.get(message.message_id) ?? 0;
+        fallbackOccurrences.set(message.message_id, occurrence + 1);
+        if (occurrence > 0) {
+          message = { ...message, message_id: `${message.message_id}-${occurrence}` };
+        }
+      }
       visible.push(message);
       if (!collected.has(message.message_id)) collected.set(message.message_id, message);
     }
@@ -93,7 +106,8 @@ export async function loadCompleteMessageHistory(
     if (orderedIds.length === 0) {
       orderedIds = visibleIds;
     } else {
-      const firstOverlap = visibleIds.findIndex((id) => orderedIds.includes(id));
+      const orderedIdSet = new Set(orderedIds);
+      const firstOverlap = visibleIds.findIndex((id) => orderedIdSet.has(id));
       if (firstOverlap === -1) {
         orderedIds = [...visibleIds, ...orderedIds];
       } else {
@@ -113,13 +127,14 @@ export async function loadCompleteMessageHistory(
     }
     const oldest = visible[0]?.message_id ?? '';
     const currentCollectedSize = collected.size;
-    onCycle?.(orderedIds.map((id) => collected.get(id)!));
+    const orderedMessages = orderedIds.map((id) => collected.get(id)!);
+    onCycle?.(orderedMessages);
     if (
       onProgress &&
       currentCollectedSize > lastSavedSize &&
       Date.now() - lastSavedAt >= PROGRESS_SAVE_INTERVAL_MS
     ) {
-      await onProgress(orderedIds.map((id) => collected.get(id)!));
+      await onProgress(orderedMessages);
       lastSavedSize = currentCollectedSize;
       lastSavedAt = Date.now();
     }
@@ -176,6 +191,9 @@ export async function loadCompleteMessageHistory(
   if (hitMaximum) notes.push(`Reached maximum message scroll limit (${maximumScrolls}).`);
   if (stalledBeforeTop) {
     notes.push('Message history stopped changing before the oldest edge was reached.');
+  }
+  if (historyUnavailable) {
+    notes.push('Message history became unavailable before its oldest edge was verified.');
   }
   return {
     messages,

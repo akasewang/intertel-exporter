@@ -17,11 +17,11 @@ export async function exportAll(
   await ensureDirectory(outputDirectory);
   const allRecords = loadedRecords ?? (await store.loadRawAll());
   const records = recordsForCheckpoint(checkpoint, allRecords);
-  await Promise.all([
-    exportCsv(outputDirectory, records, checkpoint.errors),
-    exportExcel(outputDirectory, records, checkpoint.errors, summary),
-    exportJson(outputDirectory, records, summary),
-    exportJsonl(outputDirectory, records),
-  ]);
+  // Each formatter materializes a potentially large output. Running them one
+  // at a time keeps peak memory bounded for large inboxes.
+  await exportCsv(outputDirectory, records, checkpoint.errors);
+  await exportExcel(outputDirectory, records, checkpoint.errors, summary);
+  await exportJson(outputDirectory, records, summary);
+  await exportJsonl(outputDirectory, records);
   return records;
 }

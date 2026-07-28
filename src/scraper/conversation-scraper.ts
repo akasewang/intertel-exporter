@@ -93,14 +93,36 @@ export async function scrapeOpenConversation(
     onMessageProgress,
     onMessageCycle,
   );
+  const completenessNotes = [...history.notes];
+  let attachmentsComplete = true;
   if (download) {
-    await downloadAttachments(
+    const attachmentResult = await downloadAttachments(
       page,
       outputDirectory,
       discovery.id,
       history.messages.flatMap(({ attachment_urls }) => attachment_urls),
     );
+    attachmentsComplete = attachmentResult.failed === 0;
+    if (!attachmentsComplete) {
+      completenessNotes.push(
+        `${attachmentResult.failed} of ${attachmentResult.requested} attachment(s) could not be downloaded.`,
+      );
+      logger.warn(
+        {
+          conversationId: discovery.id,
+          attachmentsRequested: attachmentResult.requested,
+          attachmentsAvailable: attachmentResult.available,
+          attachmentsFailed: attachmentResult.failed,
+        },
+        'One or more requested attachments could not be downloaded',
+      );
+    }
   }
+  const isComplete = history.complete && attachmentsComplete;
+  const messages = history.messages.map((message) => ({
+    ...message,
+    scrape_status: isComplete ? ('completed' as const) : ('partial' as const),
+  }));
   const raw = refreshConversationSummary({
     conversation: {
       conversation_id: discovery.id,
@@ -120,11 +142,11 @@ export async function scrapeOpenConversation(
       last_message_at: null,
       message_count: 0,
       conversation_chat: '',
-      is_complete: history.complete,
-      completeness_notes: history.notes,
+      is_complete: isComplete,
+      completeness_notes: completenessNotes,
       scraped_at: nowIso(),
     },
-    messages: history.messages,
+    messages,
   });
   return { raw, duplicatesRemoved: history.duplicatesRemoved };
 }

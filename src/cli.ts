@@ -33,9 +33,13 @@ import {
   refreshConversationSummary,
   scrapeOpenConversation,
 } from './scraper/conversation-scraper.js';
-import { buildRunSummary, validateRecords } from './scraper/completeness-checker.js';
+import {
+  buildRunSummary,
+  recordsForCheckpoint,
+  validateRecords,
+} from './scraper/completeness-checker.js';
 import { exportAll } from './export/export-all.js';
-import { atomicWriteJson, ensureDirectory, safeFilename } from './utils/files.js';
+import { atomicWriteJson, ensureDirectory, safeIdentifierFilename } from './utils/files.js';
 import { nowIso } from './utils/time.js';
 import { retry } from './utils/retry.js';
 import {
@@ -45,6 +49,8 @@ import {
 } from './utils/playwright-errors.js';
 
 const EXPORT_FLUSH_INTERVAL_MS = 90_000;
+const DISCOVERY_CHECKPOINT_INTERVAL_MS = 2_000;
+const DISCOVERY_CHECKPOINT_GROWTH = 100;
 
 const MAX_CONCURRENCY = 6;
 
@@ -98,8 +104,16 @@ function addExportOptions(command: Command): Command {
       (value) => Number(value),
     )
     .option('--resume', 'resume the existing checkpoint', false)
-    .option('--force', 'repeat completed conversations', false)
-    .option('--retry-failed', 'only retry previously failed/partial conversations', false)
+    .addOption(
+      new Option('--force', 'repeat completed conversations')
+        .conflicts('retryFailed')
+        .implies({ resume: true }),
+    )
+    .addOption(
+      new Option('--retry-failed', 'only retry previously failed/partial conversations')
+        .conflicts('force')
+        .implies({ resume: true }),
+    )
     .option('--download-attachments', 'download attachments to the output directory', false)
     .option('--max-list-scrolls <number>', 'conversation-list guard', (value) => Number(value))
     .option('--max-message-scrolls <number>', 'per-conversation history guard', (value) =>
@@ -175,7 +189,7 @@ function partialRaw(
       completeness_notes: ['Scrape was in progress when this snapshot was written.'],
       scraped_at: nowIso(),
     },
-    messages,
+    messages: messages.map((message) => ({ ...message, scrape_status: 'partial' })),
   });
 }
 
@@ -244,7 +258,6 @@ async function openWorkerTabs(
       await page.waitForTimeout(config.DELAY_AFTER_NAVIGATION_MS);
       await requireLocator(page, selectors.conversationList, 'conversation list');
       await requireLocator(page, selectors.conversationCard, 'conversation cards');
-      classifyChannel(...(await readVisibleChannelEvidence(page, selectors.currentChannel)));
       pages.push(page);
     } catch (error) {
       await page.close().catch(() => undefined);
@@ -274,7 +287,7 @@ async function saveFailure(
     screenshot = path.join(
       config.screenshotDirectory,
       'errors',
-      `${safeFilename(conversationId)}-${Date.now()}.png`,
+      `${safeIdentifierFilename(conversationId)}-${Date.now()}.png`,
     );
     await page.screenshot({ path: screenshot, fullPage: false }).catch(() => {
       screenshot = null;
@@ -305,9 +318,9 @@ async function runExport(options: ExportOptions): Promise<void> {
   const logger = createLogger(config, relay?.stream);
   const progress = new RunProgress();
   relay?.listen((entry) => progress.log(entry));
-  const startedAt = nowIso();
   const selectors = await loadSelectors(config);
   const checkpoint = await CheckpointStore.open(config, options.resume);
+  const startedAt = checkpoint.snapshot().startedAt;
   const rawStore = new RawStore(config);
   const browser = await openPersistentBrowser(config, logger, options.headed);
   let detectedChannel = 'unknown';
@@ -366,25 +379,58 @@ async function runExport(options: ExportOptions): Promise<void> {
       progress.attach(await openExportMonitor(browser.page, initialMonitorState()));
     }
 
-    let discovery = checkpoint.snapshot().discovered;
-    if (!(options.resume && checkpoint.snapshot().listStableEndReached && discovery.length)) {
-      const result = await discoverConversations(
-        browser.page,
-        selectors,
-        config,
-        logger,
-        options.maxListScrolls,
-        async (cycle) => {
-          await progress.discovering(cycle.conversations.length);
+    const discoveredById = new Map(
+      checkpoint.snapshot().discovered.map((conversation) => [conversation.id, conversation]),
+    );
+    const mergeDiscovery = (conversations: DiscoveredConversation[]) => {
+      for (const conversation of conversations) {
+        discoveredById.set(conversation.id, conversation);
+      }
+      return [...discoveredById.values()];
+    };
+    let lastDiscoveryCheckpointAt = 0;
+    let lastDiscoveryCheckpointSize = -1;
+
+    // Re-read the live list on resume without losing conversations preserved by
+    // the checkpoint if the inbox changes while an export is interrupted.
+    const result = await discoverConversations(
+      browser.page,
+      selectors,
+      config,
+      logger,
+      options.maxListScrolls,
+      async (cycle) => {
+        const replaceScope = cycle.stableEndReached;
+        const conversations = replaceScope
+          ? cycle.conversations
+          : mergeDiscovery(cycle.conversations);
+        await progress.discovering(
+          conversations.length,
+          cycle.reportedTotalIsAuthoritative ? cycle.reportedTotal : null,
+        );
+        const now = Date.now();
+        const terminalCycle = cycle.stableEndReached || cycle.maximumReached;
+        const shouldCheckpoint =
+          terminalCycle ||
+          lastDiscoveryCheckpointSize < 0 ||
+          conversations.length - lastDiscoveryCheckpointSize >= DISCOVERY_CHECKPOINT_GROWTH ||
+          now - lastDiscoveryCheckpointAt >= DISCOVERY_CHECKPOINT_INTERVAL_MS;
+        if (shouldCheckpoint) {
           await checkpoint.setDiscovery(
-            cycle.conversations,
+            conversations,
             cycle.stableEndReached,
             cycle.maximumReached,
+            replaceScope,
           );
-        },
-      );
-      discovery = result.conversations;
-    }
+          lastDiscoveryCheckpointAt = now;
+          lastDiscoveryCheckpointSize = conversations.length;
+        }
+      },
+    );
+    const discovery = result.stableEndReached
+      ? result.conversations
+      : mergeDiscovery(result.conversations);
+
     const snapshot = checkpoint.snapshot();
     let selected = discovery;
     if (options.retryFailed) {
@@ -491,17 +537,32 @@ async function runExport(options: ExportOptions): Promise<void> {
             },
           );
           await rawStore.save(raw);
-          await checkpoint.addDuplicateMessages(duplicatesRemoved);
+          await checkpoint.setDuplicateMessagesRemoved(conversation.id, duplicatesRemoved);
           await checkpoint.mark(
             conversation.id,
             raw.conversation.is_complete ? 'completed' : 'partial',
           );
           if (!raw.conversation.is_complete) {
+            const attachmentFailureNote = 'attachment(s) could not be downloaded';
+            const attachmentFailure = raw.conversation.completeness_notes.some((note) =>
+              note.includes(attachmentFailureNote),
+            );
+            const messageHistoryFailure = raw.conversation.completeness_notes.some(
+              (note) => !note.includes(attachmentFailureNote),
+            );
             await saveFailure(
               conversation.id,
-              'message-history',
+              attachmentFailure && messageHistoryFailure
+                ? 'conversation'
+                : attachmentFailure
+                  ? 'attachments'
+                  : 'message-history',
               'partial',
-              'MAX_MESSAGE_SCROLLS_REACHED',
+              attachmentFailure && messageHistoryFailure
+                ? 'MESSAGE_HISTORY_AND_ATTACHMENT_INCOMPLETE'
+                : attachmentFailure
+                  ? 'ATTACHMENT_DOWNLOAD_INCOMPLETE'
+                  : 'MESSAGE_HISTORY_INCOMPLETE',
               logger,
               checkpoint,
               config,
@@ -594,12 +655,14 @@ program
     const checkpoint = await CheckpointStore.open(config, true);
     const store = new RawStore(config);
     const records = await store.loadRawAll();
+    const currentRecords = recordsForCheckpoint(checkpoint.snapshot(), records);
+    const channels = new Set(currentRecords.map(({ conversation }) => conversation.channel));
     const issues = validateRecords(records, checkpoint.snapshot());
     const summary = buildRunSummary(
       checkpoint.snapshot(),
       records,
-      checkpoint.snapshot().updatedAt,
-      records[0]?.conversation.channel ?? 'unknown',
+      checkpoint.snapshot().startedAt,
+      channels.size === 1 ? [...channels][0]! : channels.size > 1 ? 'mixed' : 'unknown',
     );
     const output = path.resolve(String(options.outputDirectory ?? config.defaultOutputDirectory));
     await exportAll(output, store, checkpoint.snapshot(), summary, records);
@@ -607,7 +670,7 @@ program
       logger.warn({ issueCount: issues.length, issues }, 'Validation found an incomplete export');
       process.exitCode = 2;
     } else {
-      logger.info({ conversations: records.length }, 'Validation passed');
+      logger.info({ conversations: currentRecords.length }, 'Validation passed');
     }
   });
 

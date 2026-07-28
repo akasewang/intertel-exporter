@@ -2,9 +2,21 @@ import type { Page } from 'playwright';
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { openPersistentPrompt } from './overlay.js';
+import { recordAuthenticatedSession } from './session-policy.js';
 
 async function navigateToIntertel(page: Page, config: AppConfig): Promise<void> {
   await page.goto(config.INTERTEL_URL, { waitUntil: 'domcontentloaded' });
+}
+
+async function appearsLoggedOut(page: Page): Promise<boolean> {
+  return (
+    page.url().toLowerCase().includes('login') ||
+    (await page
+      .locator('input[type="password"]')
+      .first()
+      .isVisible()
+      .catch(() => false))
+  );
 }
 
 export async function waitForManualLogin(
@@ -28,10 +40,25 @@ export async function waitForManualLogin(
   } finally {
     await panel.dismiss();
   }
-  if (!page.url().startsWith(new URL(config.INTERTEL_URL).origin)) {
+  let currentOrigin: string | null = null;
+  try {
+    currentOrigin = new URL(page.url()).origin;
+  } catch {
+    currentOrigin = null;
+  }
+  if (currentOrigin !== new URL(config.INTERTEL_URL).origin) {
     throw new Error('The browser is not on the configured Intertel origin.');
   }
-  logger.info('Authenticated browser profile is stored locally.');
+  if (await appearsLoggedOut(page)) {
+    throw new Error('Intertel still appears to be signed out. Complete the login before saving.');
+  }
+  await recordAuthenticatedSession(config);
+  logger.info(
+    { maximumAgeHours: config.SESSION_MAX_AGE_HOURS },
+    config.SESSION_MAX_AGE_HOURS === null
+      ? 'Authenticated browser session stored locally without a local expiry'
+      : 'Authenticated browser session stored locally with a local expiry',
+  );
 }
 
 export async function requireAuthenticatedApp(
@@ -41,15 +68,7 @@ export async function requireAuthenticatedApp(
 ): Promise<void> {
   await navigateToIntertel(page, config);
   await page.waitForTimeout(1_500);
-  const url = page.url().toLowerCase();
-  const appearsLoggedOut =
-    url.includes('login') ||
-    (await page
-      .locator('input[type="password"]')
-      .first()
-      .isVisible()
-      .catch(() => false));
-  if (appearsLoggedOut) {
+  if (await appearsLoggedOut(page)) {
     throw new Error(
       headed
         ? 'The session appears expired. Run "npm run login" and log in manually.'

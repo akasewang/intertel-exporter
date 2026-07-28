@@ -79,10 +79,9 @@ export function deduplicateMessages(messages: MessageRecord[]): {
 } {
   const byStableIdentity = new Map<string, MessageRecord>();
   for (const message of messages) {
-    const key = message.message_id.startsWith('fallback-')
-      ? messageFingerprint(message)
-      : message.message_id;
-    if (!byStableIdentity.has(key)) byStableIdentity.set(key, message);
+    if (!byStableIdentity.has(message.message_id)) {
+      byStableIdentity.set(message.message_id, message);
+    }
   }
   const deduplicated = [...byStableIdentity.values()].map((message, index) => ({
     ...message,

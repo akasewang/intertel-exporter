@@ -73,24 +73,22 @@ export async function exportCsv(
     'occurred_at',
     'screenshot',
   ];
-  await Promise.all([
-    atomicWrite(
-      path.join(outputDirectory, 'intertel-conversations.csv'),
-      stringify(conversations, { header: true, columns: outputColumns(conversationColumns) }),
-      false,
-      true,
-    ),
-    atomicWrite(
-      path.join(outputDirectory, 'intertel-messages.csv'),
-      stringify(messages, { header: true, columns: outputColumns(messageColumns) }),
-      false,
-      true,
-    ),
-    atomicWrite(
-      path.join(outputDirectory, 'intertel-errors.csv'),
-      stringify(errors, { header: true, columns: errorColumns }),
-      false,
-      true,
-    ),
-  ]);
+  await atomicWrite(
+    path.join(outputDirectory, 'intertel-conversations.csv'),
+    stringify(conversations, { header: true, columns: outputColumns(conversationColumns) }),
+    false,
+    true,
+  );
+  await atomicWrite(
+    path.join(outputDirectory, 'intertel-messages.csv'),
+    stringify(messages, { header: true, columns: outputColumns(messageColumns) }),
+    false,
+    true,
+  );
+  await atomicWrite(
+    path.join(outputDirectory, 'intertel-errors.csv'),
+    stringify(errors, { header: true, columns: errorColumns }),
+    false,
+    true,
+  );
 }

@@ -129,20 +129,32 @@ export const errorRecordSchema = z.object({
 
 export type ErrorRecord = z.infer<typeof errorRecordSchema>;
 
-export const checkpointSchema = z.object({
-  version: z.literal(1),
-  updatedAt: z.string().datetime(),
-  runId: z.string(),
-  listStableEndReached: z.boolean(),
-  listMaxScrollReached: z.boolean(),
-  discovered: z.array(discoveredConversationSchema),
-  completed: z.array(z.string()),
-  partial: z.array(z.string()),
-  failed: z.array(z.string()),
-  pending: z.array(z.string()),
-  errors: z.array(errorRecordSchema),
-  duplicateMessagesRemoved: z.number().int().nonnegative(),
-});
+export const checkpointSchema = z.preprocess(
+  (input) => {
+    if (!input || typeof input !== 'object') return input;
+    const checkpoint = input as Record<string, unknown>;
+    return {
+      ...checkpoint,
+      startedAt: checkpoint.startedAt ?? checkpoint.updatedAt,
+    };
+  },
+  z.object({
+    version: z.literal(1),
+    startedAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+    runId: z.string(),
+    listStableEndReached: z.boolean(),
+    listMaxScrollReached: z.boolean(),
+    discovered: z.array(discoveredConversationSchema),
+    completed: z.array(z.string()),
+    partial: z.array(z.string()),
+    failed: z.array(z.string()),
+    pending: z.array(z.string()),
+    errors: z.array(errorRecordSchema),
+    duplicateMessagesRemoved: z.number().int().nonnegative(),
+    duplicateMessagesRemovedByConversation: z.record(z.number().int().nonnegative()).default({}),
+  }),
+);
 
 export type Checkpoint = z.infer<typeof checkpointSchema>;
 

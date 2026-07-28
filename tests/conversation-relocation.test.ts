@@ -115,6 +115,26 @@ describe('relocating a conversation in a live inbox', () => {
     await page.close();
   });
 
+  it('activates the matched row while it is still attached to a virtualized list', async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+    await page.setContent(inbox(6));
+    const conversations = await discover(page);
+    const target = conversations[3]!;
+    await page.evaluate(`
+      document.querySelector('[data-testid="list"]').addEventListener('click', (event) => {
+        const row = event.target.closest('.conversation');
+        if (!row) return;
+        document.querySelector('[data-testid="history"]').textContent =
+          row.querySelector('.row-name').textContent;
+      });
+    `);
+
+    await openDiscoveredConversation(page, target, selectors, config, 5, logger);
+
+    expect(await page.locator('[data-testid="history"]').innerText()).toBe('Cliente 3');
+    await page.close();
+  });
+
   it('keeps two conversations with the same contact name apart', async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
     await page.setContent(inbox(6));

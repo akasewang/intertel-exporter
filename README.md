@@ -6,12 +6,10 @@
 </p>
 
 <p align="center">
-  <img alt="Node" src="https://img.shields.io/badge/Node-%E2%89%A520-339933?logo=node.js&logoColor=white">
-  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white">
-  <img alt="Playwright" src="https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white">
-  <img alt="Vitest" src="https://img.shields.io/badge/tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white">
-  <img alt="Runs locally" src="https://img.shields.io/badge/data-stays%20local-0F766E">
-  <img alt="Read only" src="https://img.shields.io/badge/Intertel-read--only-B45309">
+  <img alt="Node" src="https://img.shields.io/badge/Node-%E2%89%A520-334155?logo=node.js&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.8-334155?logo=typescript&logoColor=white">
+  <img alt="Playwright" src="https://img.shields.io/badge/Playwright-Chromium-334155?logo=playwright&logoColor=white">
+  <img alt="Vitest" src="https://img.shields.io/badge/tested%20with-Vitest-334155?logo=vitest&logoColor=white">
 </p>
 
 <p align="center">
@@ -34,57 +32,90 @@ Intertel's application DOM is private and not known in advance, so nothing is ha
 the exporter at each region of the interface once, it saves stable selectors locally, and every
 later run reads the interface through those selectors.
 
+### Architecture at a glance
+
 ```mermaid
-flowchart LR
-  classDef action fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
-  classDef data fill:#B45309,stroke:#854008,stroke-width:2px,color:white,rx:5px,ry:5px
-  classDef output fill:#3178C6,stroke:#265c96,stroke-width:2px,color:white,rx:5px,ry:5px
+flowchart TB
+  subgraph setup["One-time setup"]
+    direction LR
+    LOGIN["Manual login"] --> PROFILE[("Browser profile<br/>data/browser-profile")]
+    CALIBRATE["Selector calibration"] --> SELECTORS[("Selectors<br/>config/selectors.json")]
+  end
 
-  L("login\n(sign in by hand)"):::action --> PROF[("browser profile\n(data/browser-profile)")]:::data
-  C("calibrate\n(click each region)"):::action --> SEL[("selectors.json\n(config)")]:::data
+  subgraph runtime["Export runtime"]
+    direction LR
+    DISCOVER["Discover conversations"] --> QUEUE["Build work queue"]
+    QUEUE --> WORKERS["Scrape in worker tabs"]
+    CHECK["Check completeness"]
+  end
 
-  PROF --> E("export"):::action
-  SEL --> E
+  subgraph storage["Local persistence and output"]
+    direction LR
+    RAW[("Raw records<br/>data/raw")]
+    CHECKPOINT[("Checkpoint<br/>data/checkpoints")]
+    WRITERS["Output writers"]
+    FILES[["Excel · CSV · JSON · JSONL<br/>output"]]
+    WRITERS --> FILES
+  end
 
-  E --> RAW[("raw records\n(data/raw)")]:::data
-  E --> CP[("checkpoint\n(data/checkpoints)")]:::data
+  PROFILE --> DISCOVER
+  SELECTORS --> DISCOVER
+  WORKERS --> RAW
+  WORKERS --> CHECKPOINT
+  RAW --> CHECK
+  CHECKPOINT --> CHECK
+  CHECK --> WRITERS
 
-  RAW --> FILES[["xlsx, csv, json, jsonl\n(output)"]]:::output
-  CP --> FILES
-
-  RAW --> V("validate\n(re-check any time)"):::action
-  CP --> V
-  V --> FILES
+  RAW --> VALIDATE["Validate later"]
+  CHECKPOINT --> VALIDATE
+  VALIDATE --> WRITERS
 ```
+
+All persistent data stays local. Raw records and the checkpoint are the source of truth; generated
+files can be rebuilt with `npm run validate`.
+
+### Module ownership
+
+| Path               | Responsibility                                                      |
+| ------------------ | ------------------------------------------------------------------- |
+| `src/cli.ts`       | Commands, the export run loop and the parallel worker pool          |
+| `src/browser/`     | Persistent Chromium profile, session, and the in-page panel         |
+| `src/calibration/` | Guided selector capture, channel detection, selector validation     |
+| `src/scraper/`     | Discovery, history walking, DOM extraction, parsing, completeness   |
+| `src/storage/`     | Atomic raw records and the resumable checkpoint                     |
+| `src/export/`      | Excel, CSV, JSON, JSONL writers and the live run progress model     |
+| `src/utils/`       | Atomic file writes, hashing, retries, time and error classification |
 
 ### The export pipeline
 
+Each queued conversation follows the same path. With `--concurrency`, multiple worker tabs run this
+path at the same time and share the serialized checkpoint.
+
 ```mermaid
 flowchart TD
-  classDef start fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
-  classDef process fill:#f3f4f6,stroke:#d1d5db,stroke-width:2px,color:#374151
-  classDef condition fill:#B45309,stroke:#854008,stroke-width:2px,color:white
-  classDef endpoint fill:#3178C6,stroke:#265c96,stroke-width:2px,color:white,rx:5px,ry:5px
+  START(["npm run export"]) --> PRE["Validate session and selectors"]
+  PRE --> DISCOVER["Discover the complete conversation list"]
+  DISCOVER --> PLAN["Apply resume, retry and limit options"]
 
-  START(["npm run export"]):::start --> PRE["Pre-flight checks\n(session valid, calibrated regions visible)"]:::process
-  PRE --> DISCOVER["Discover conversations\n(walk the list, one page call per scroll cycle)"]:::process
-  DISCOVER --> QUEUE[["Work queue"]]:::process
-
-  subgraph worker["Each worker tab - one per --concurrency, same session"]
+  subgraph worker["Worker pool · one conversation per tab"]
     direction TB
-    OPEN["Open the conversation\n(detect and record its channel)"]:::process --> WALK["Walk the history to the top"]:::process
-    WALK --> OK{"Scraped cleanly?"}:::condition
-    OK -- "yes" --> SAVE["Save the record\n(mark the checkpoint)"]:::process
-    OK -- "no" --> SKIP["Record the failure\n(mark it for retry)"]:::process
+    OPEN["Relocate and open conversation"] --> CHANNEL["Detect its channel"]
+    CHANNEL --> WALK["Walk message history to the oldest edge"]
+    WALK --> RESULT{"Outcome"}
+    RESULT -- "complete" --> COMPLETE["Save complete record"]
+    RESULT -- "partial" --> PARTIAL["Save partial record and diagnostic"]
+    RESULT -- "failed" --> FAILED["Save failure diagnostic"]
   end
 
-  QUEUE --> OPEN
-  SKIP --> QUEUE
-  SAVE --> QUEUE
-  QUEUE -- "queue empty" --> WRITE["Write xlsx, csv, json, jsonl"]:::process
-  WRITE --> VERDICT{"Completeness proven?"}:::condition
-  VERDICT -- "yes" --> DONE(["complete"]):::endpoint
-  VERDICT -- "no" --> PARTIAL(["incomplete - see the Errors sheet"]):::endpoint
+  PLAN --> OPEN
+  COMPLETE --> PERSIST["Persist result and update checkpoint"]
+  PARTIAL --> PERSIST
+  FAILED --> PERSIST
+  PERSIST --> DRAIN["Continue until the queue is empty and all workers finish"]
+  DRAIN --> WRITE["Write Excel, CSV, JSON and JSONL"]
+  WRITE --> VERDICT{"Completeness proven?"}
+  VERDICT -- "yes" --> DONE(["Complete"])
+  VERDICT -- "no" --> INCOMPLETE(["Incomplete · review diagnostics"])
 ```
 
 ### One scroll cycle
@@ -110,18 +141,6 @@ sequenceDiagram
   N->>N: merge into the ordered transcript
   Note over N,P: repeat until the top is reached or the guard trips
 ```
-
-### Modules
-
-| Path               | Responsibility                                                      |
-| ------------------ | ------------------------------------------------------------------- |
-| `src/cli.ts`       | Commands, the export run loop and the parallel worker pool          |
-| `src/browser/`     | Persistent Chromium profile, session, and the in-page panel         |
-| `src/calibration/` | Guided selector capture, channel detection, selector validation     |
-| `src/scraper/`     | Discovery, history walking, DOM extraction, parsing, completeness   |
-| `src/storage/`     | Atomic raw records and the resumable checkpoint                     |
-| `src/export/`      | Excel, CSV, JSON, JSONL writers and the live run progress model     |
-| `src/utils/`       | Atomic file writes, hashing, retries, time and error classification |
 
 ---
 
@@ -158,11 +177,9 @@ Review `.env` before running, then work through the four steps below.
 
 ```mermaid
 flowchart LR
-  classDef step fill:#0F766E,stroke:#0f5132,stroke-width:2px,color:white,rx:5px,ry:5px
-
-  A("1 - npm run login\n(sign in by hand)"):::step --> B("2 - npm run calibrate\n(click each region)"):::step
-  B --> C("3 - npm run export:test\n(three conversations)"):::step
-  C --> D("4 - npm run export\n(the full run)"):::step
+  A["1 · Log in manually"] --> B["2 · Calibrate selectors"]
+  B --> C["3 · Test three conversations"]
+  C --> D["4 · Run the full export"]
 ```
 
 ### 1. Sign in
@@ -174,8 +191,12 @@ npm run login
 A dedicated headed Chromium profile opens at your `INTERTEL_URL`. Sign in manually in the browser -
 never type the password into the terminal. A **Sign in to Intertel** card appears in the corner and
 follows you across page reloads; when the authenticated application is visible, click **Save session
-and continue**. The reusable profile stays in `data/browser-profile/`. Run this again whenever the
-session expires.
+and continue**. The reusable profile stays in `data/browser-profile/`, but Chromium password and
+autofill databases are removed whenever the exporter opens or closes.
+
+`SESSION_MAX_AGE_HOURS` controls how long the authenticated browser session may be reused. Once that
+age is reached, the dedicated profile is cleared before Chromium opens and manual login is required.
+Leave the value empty to keep the session until Intertel expires it. This checkout uses six hours.
 
 ### 2. Calibrate
 
@@ -264,6 +285,7 @@ while the history is being walked, so an interrupted run resumes with the same c
 | -------------------------------- | -------------------------------------- | -------------------------------------------------- |
 | `INTERTEL_URL`                   | `https://app.intertelconversa.com/app` | Where the browser opens                            |
 | `BROWSER_HEADLESS`               | `false`                                | Default mode when no flag is passed                |
+| `SESSION_MAX_AGE_HOURS`          | `6`                                    | Hours before local login expires; empty never does |
 | `EXPORT_CONCURRENCY`             | `1`                                    | Default tabs; `3` is a sensible everyday value     |
 | `DELAY_AFTER_NAVIGATION_MS`      | `400`                                  | Ceiling for a conversation to render after opening |
 | `DELAY_AFTER_SCROLL_MS`          | `120`                                  | Quiet window the panel must hold before it is read |

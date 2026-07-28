@@ -10,6 +10,13 @@ import {
 import { atomicWriteJson, readJson } from '../utils/files.js';
 import { nowIso } from '../utils/time.js';
 
+function attributedDuplicateTotal(checkpoint: Checkpoint): number {
+  return Object.values(checkpoint.duplicateMessagesRemovedByConversation).reduce(
+    (total, value) => total + value,
+    0,
+  );
+}
+
 export class CheckpointStore {
   readonly filePath: string;
   private checkpoint: Checkpoint;
@@ -23,11 +30,13 @@ export class CheckpointStore {
   static async open(config: AppConfig, resume: boolean): Promise<CheckpointStore> {
     const filePath = path.join(config.checkpointDirectory, 'export-checkpoint.json');
     const existing = resume ? await readJson(filePath) : null;
+    const openedAt = nowIso();
     const checkpoint = existing
       ? checkpointSchema.parse(existing)
       : checkpointSchema.parse({
           version: 1,
-          updatedAt: nowIso(),
+          startedAt: openedAt,
+          updatedAt: openedAt,
           runId: randomUUID(),
           listStableEndReached: false,
           listMaxScrollReached: false,
@@ -38,9 +47,10 @@ export class CheckpointStore {
           pending: [],
           errors: [],
           duplicateMessagesRemoved: 0,
+          duplicateMessagesRemovedByConversation: {},
         });
     const store = new CheckpointStore(filePath, checkpoint);
-    await store.save();
+    if (!existing) await store.save();
     return store;
   }
 
@@ -61,8 +71,30 @@ export class CheckpointStore {
     conversations: DiscoveredConversation[],
     stableEndReached: boolean,
     maxScrollReached: boolean,
+    replaceScope = false,
   ): Promise<void> {
-    this.checkpoint.discovered = conversations;
+    const uniqueConversations = [...new Map(conversations.map((item) => [item.id, item])).values()];
+    if (replaceScope) {
+      const currentIds = new Set(uniqueConversations.map(({ id }) => id));
+      const legacyUnattributed = Math.max(
+        0,
+        this.checkpoint.duplicateMessagesRemoved - attributedDuplicateTotal(this.checkpoint),
+      );
+      for (const key of ['completed', 'partial', 'failed'] as const) {
+        this.checkpoint[key] = this.checkpoint[key].filter((id) => currentIds.has(id));
+      }
+      this.checkpoint.errors = this.checkpoint.errors.filter(
+        ({ conversation_id }) => conversation_id === null || currentIds.has(conversation_id),
+      );
+      this.checkpoint.duplicateMessagesRemovedByConversation = Object.fromEntries(
+        Object.entries(this.checkpoint.duplicateMessagesRemovedByConversation).filter(([id]) =>
+          currentIds.has(id),
+        ),
+      );
+      this.checkpoint.duplicateMessagesRemoved =
+        legacyUnattributed + attributedDuplicateTotal(this.checkpoint);
+    }
+    this.checkpoint.discovered = uniqueConversations;
     this.checkpoint.listStableEndReached = stableEndReached;
     this.checkpoint.listMaxScrollReached = maxScrollReached;
     const terminal = new Set([
@@ -70,7 +102,9 @@ export class CheckpointStore {
       ...this.checkpoint.partial,
       ...this.checkpoint.failed,
     ]);
-    this.checkpoint.pending = conversations.map(({ id }) => id).filter((id) => !terminal.has(id));
+    this.checkpoint.pending = uniqueConversations
+      .map(({ id }) => id)
+      .filter((id) => !terminal.has(id));
     await this.save();
   }
 
@@ -92,8 +126,14 @@ export class CheckpointStore {
     await this.save();
   }
 
-  async addDuplicateMessages(count: number): Promise<void> {
-    this.checkpoint.duplicateMessagesRemoved += count;
+  async setDuplicateMessagesRemoved(conversationId: string, count: number): Promise<void> {
+    const legacyUnattributed = Math.max(
+      0,
+      this.checkpoint.duplicateMessagesRemoved - attributedDuplicateTotal(this.checkpoint),
+    );
+    this.checkpoint.duplicateMessagesRemovedByConversation[conversationId] = count;
+    this.checkpoint.duplicateMessagesRemoved =
+      legacyUnattributed + attributedDuplicateTotal(this.checkpoint);
     await this.save();
   }
 }

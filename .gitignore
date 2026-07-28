@@ -2,6 +2,7 @@ node_modules/
 dist/
 .env
 data/browser-profile/
+data/session-state.json
 data/raw/
 data/cache/
 data/checkpoints/

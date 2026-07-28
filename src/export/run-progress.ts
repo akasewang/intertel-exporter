@@ -57,7 +57,12 @@ export class RunProgress {
     failed: 0,
     skipped: 0,
   };
-  private written: { conversations: number; messages: number; at: string } | null = null;
+  private written: {
+    conversations: number;
+    messages: number;
+    processed: number;
+    at: string;
+  } | null = null;
   private tabs = 1;
 
   attach(monitor: ExportMonitorHandle | null): void {
@@ -103,12 +108,15 @@ export class RunProgress {
     void this.push();
   }
 
-  async discovering(discovered: number): Promise<void> {
+  async discovering(discovered: number, reportedTotal: number | null = null): Promise<void> {
+    const hasUsableTotal = reportedTotal !== null && reportedTotal >= discovered;
     await this.push({
       badge: 'DISCOVERING',
       title: 'Reading the conversation list',
-      note: `${discovered} conversation${discovered === 1 ? '' : 's'} found so far`,
-      total: Math.max(this.state.total, discovered),
+      note: hasUsableTotal
+        ? `${discovered} of ${reportedTotal} conversations found`
+        : `${discovered} conversation${discovered === 1 ? '' : 's'} found so far`,
+      total: Math.max(this.state.total, discovered, reportedTotal ?? 0),
     });
   }
 
@@ -164,14 +172,19 @@ export class RunProgress {
 
   private pendingWriteNote(processed: number): string {
     if (!this.written) return `${processed} conversation(s) staged for the workbook`;
-    const staged = processed - this.written.conversations;
+    const staged = processed - this.written.processed;
     return staged > 0
       ? `${staged} conversation(s) staged since the last workbook write`
       : 'The workbook is up to date with every scraped conversation';
   }
 
   async wroteWorkbook(conversations: number, messages: number): Promise<void> {
-    this.written = { conversations, messages, at: new Date().toISOString() };
+    this.written = {
+      conversations,
+      messages,
+      processed: this.state.processed,
+      at: new Date().toISOString(),
+    };
     await this.push({
       sheet: {
         file: WORKBOOK_FILE,

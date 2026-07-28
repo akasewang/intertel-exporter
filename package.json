@@ -21,6 +21,7 @@
     "format": "prettier --write ."
   },
   "dependencies": {
+    "brace-expansion": "file:vendor/brace-expansion-compat",
     "commander": "^14.0.0",
     "csv-stringify": "^6.6.0",
     "dotenv": "^17.2.0",
@@ -40,6 +41,7 @@
     "vitest": "^3.2.0"
   },
   "overrides": {
+    "brace-expansion": "$brace-expansion",
     "exceljs": {
       "uuid": "^11.1.1"
     }

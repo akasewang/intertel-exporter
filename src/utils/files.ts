@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { timestampForFilename } from './time.js';
+import { sha256 } from './hash.js';
 
 const lockedOutputFallbacks = new Map<string, string>();
 
@@ -114,4 +115,11 @@ export function safeFilename(value: string): string {
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(sanitized)
     ? `_${sanitized}`
     : sanitized;
+}
+
+export function safeIdentifierFilename(value: string): string {
+  const sanitized = safeFilename(value);
+  if (sanitized === value && value === value.toLowerCase()) return sanitized;
+  const suffix = `-${sha256(value).slice(0, 16)}`;
+  return `${sanitized.slice(0, 120 - suffix.length)}${suffix}`;
 }

@@ -1,6 +1,9 @@
 import type { Locator } from 'playwright';
 import type { Logger } from '../logger.js';
 
+const TEMPORARY_APPLICATION_ERROR_PATTERN =
+  /\b(?:rate limit|too many requests|temporar(?:y|ily)|error temporal|int[eé]ntalo de nuevo|429)\b/i;
+
 export interface ScrollMetrics {
   scrollTop: number;
   scrollHeight: number;
@@ -48,7 +51,7 @@ export async function waitForDomStability(
           const observer = new MutationObserver(() => {
             lastChange = Date.now();
           });
-          observer.observe(element, { childList: true, subtree: true, characterData: true });
+          observer.observe(element, { childList: true, subtree: true });
           const interval = setInterval(() => {
             if (element.scrollHeight !== lastHeight) {
               lastHeight = element.scrollHeight;
@@ -86,7 +89,7 @@ export async function waitForContentChange(
           const observer = new MutationObserver(() => {
             changedAt = Date.now();
           });
-          observer.observe(element, { childList: true, subtree: true, characterData: true });
+          observer.observe(element, { childList: true, subtree: true });
           const interval = setInterval(() => {
             const settled = changedAt > 0 && Date.now() - changedAt >= options.quietMs;
             const expired = Date.now() - started >= options.maximumWaitMs;
@@ -102,19 +105,60 @@ export async function waitForContentChange(
     .catch(() => undefined);
 }
 
+export async function waitForScrollHeightChange(
+  container: Locator,
+  initialHeight: number,
+  maximumWaitMs: number,
+): Promise<boolean> {
+  return container
+    .evaluate(
+      (element, options) =>
+        new Promise<boolean>((resolve) => {
+          if (element.scrollHeight !== options.initialHeight) {
+            resolve(true);
+            return;
+          }
+          const started = Date.now();
+          const finish = (changed: boolean) => {
+            clearInterval(interval);
+            observer.disconnect();
+            resolve(changed);
+          };
+          const check = () => {
+            if (element.scrollHeight !== options.initialHeight) {
+              finish(true);
+            } else if (Date.now() - started >= options.maximumWaitMs) {
+              finish(false);
+            }
+          };
+          const observer = new MutationObserver(check);
+          observer.observe(element, {
+            attributes: true,
+            childList: true,
+            subtree: true,
+          });
+          const interval = setInterval(check, 50);
+        }),
+      { initialHeight, maximumWaitMs },
+    )
+    .catch(() => false);
+}
+
+export function containsTemporaryApplicationError(texts: string[]): boolean {
+  return texts.some((text) => TEMPORARY_APPLICATION_ERROR_PATTERN.test(text));
+}
+
 export async function pauseForTemporaryApplicationError(
   container: Locator,
   logger: Logger,
 ): Promise<void> {
-  const temporaryPattern =
-    /\b(?:rate limit|too many requests|temporar(?:y|ily)|error temporal|int[eé]ntalo de nuevo|429)\b/i;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const alertTexts = await container
       .page()
       .locator('[role="alert"]')
       .allInnerTexts()
       .catch(() => []);
-    if (!alertTexts.some((text) => temporaryPattern.test(text))) return;
+    if (!containsTemporaryApplicationError(alertTexts)) return;
     logger.warn(
       { pauseSeconds: 15, attempt: attempt + 1 },
       'Application reported a temporary error or rate limit; pausing',

@@ -115,19 +115,22 @@ function writeHeader(sheet: ExcelJS.Worksheet, specs: ColumnSpec[]): void {
   sheet.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 }
 
+function styleCell(cell: ExcelJS.Cell, spec: ColumnSpec): void {
+  cell.font = { name: spec.mono ? MONO : FONT, size: spec.mono ? 10 : BODY_SIZE };
+  cell.alignment = {
+    vertical: 'top',
+    horizontal: spec.align ?? 'left',
+    wrapText: spec.wrap ?? false,
+  };
+  if (spec.format) cell.numFmt = spec.format;
+  cell.border = underline();
+}
+
 function styleBody(sheet: ExcelJS.Worksheet, specs: ColumnSpec[]): void {
   for (let index = 2; index <= sheet.rowCount; index += 1) {
     const row = sheet.getRow(index);
     specs.forEach((spec, columnIndex) => {
-      const cell = row.getCell(columnIndex + 1);
-      cell.font = { name: spec.mono ? MONO : FONT, size: spec.mono ? 10 : BODY_SIZE };
-      cell.alignment = {
-        vertical: 'top',
-        horizontal: spec.align ?? 'left',
-        wrapText: spec.wrap ?? false,
-      };
-      if (spec.format) cell.numFmt = spec.format;
-      cell.border = underline();
+      styleCell(row.getCell(columnIndex + 1), spec);
     });
     row.height = 16;
   }
@@ -362,15 +365,7 @@ function addConversationView(workbook: ExcelJS.Workbook, records: RawConversatio
       });
       row.outlineLevel = 1;
       row.eachCell({ includeEmpty: true }, (cell, columnNumber) => {
-        const spec = conversationViewColumns[columnNumber - 1]!;
-        cell.font = { name: spec.mono ? MONO : FONT, size: spec.mono ? 10 : BODY_SIZE };
-        cell.alignment = {
-          vertical: 'top',
-          horizontal: spec.align ?? 'left',
-          wrapText: spec.wrap ?? false,
-        };
-        if (spec.format) cell.numFmt = spec.format;
-        cell.border = underline();
+        styleCell(cell, conversationViewColumns[columnNumber - 1]!);
       });
       const roleCell = row.getCell(3);
       roleCell.font = {

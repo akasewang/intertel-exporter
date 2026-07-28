@@ -50,6 +50,13 @@ describe('completeness checks', () => {
     checkpoint.failed = ['conversation-1'];
     expect(recordsForCheckpoint(checkpoint, [fixtureRawConversation()])).toEqual([]);
   });
+  it('does not export stale raw records for a new empty checkpoint', () => {
+    const checkpoint = completeCheckpoint();
+    checkpoint.discovered = [];
+    checkpoint.completed = [];
+
+    expect(recordsForCheckpoint(checkpoint, [fixtureRawConversation()])).toEqual([]);
+  });
   it('reports partial, failed, and pending checkpoint work during validation', () => {
     const checkpoint = completeCheckpoint();
     checkpoint.completed = [];
@@ -64,5 +71,74 @@ describe('completeness checks', () => {
     expect(issues).toMatch(/remain partial/i);
     expect(issues).toMatch(/remain failed/i);
     expect(issues).toMatch(/remain pending/i);
+  });
+  it('cannot report complete while a newly discovered conversation is pending', () => {
+    const checkpoint = completeCheckpoint();
+    checkpoint.discovered = [
+      {
+        ...checkpoint.discovered[0]!,
+        id: 'conversation-2',
+      },
+    ];
+    checkpoint.pending = ['conversation-2'];
+
+    const summary = buildRunSummary(
+      checkpoint,
+      [fixtureRawConversation()],
+      '2025-01-01T12:00:00.000Z',
+      'facebook',
+    );
+
+    expect(summary.completeness_status).toBe('incomplete');
+    expect(summary.warnings.join(' ')).toMatch(/pending/i);
+  });
+
+  it('uses unique status counts and rejects overlapping checkpoint assignments', () => {
+    const checkpoint = completeCheckpoint();
+    checkpoint.completed.push('conversation-1');
+    checkpoint.pending = ['conversation-1'];
+
+    const records = [fixtureRawConversation()];
+    const summary = buildRunSummary(checkpoint, records, '2025-01-01T12:00:00.000Z', 'facebook');
+
+    expect(summary.conversations_completed).toBe(1);
+    expect(summary.completeness_status).toBe('incomplete');
+    expect(summary.warnings.join(' ')).toMatch(/multiple checkpoint statuses/i);
+    expect(validateRecords(records, checkpoint).join(' ')).toMatch(/multiple checkpoint statuses/i);
+  });
+
+  it('detects cross-conversation messages and invalid message ordering', () => {
+    const checkpoint = completeCheckpoint();
+    const record = fixtureRawConversation();
+    record.messages[0]!.conversation_id = 'another-conversation';
+    record.messages[1]!.message_index = 9;
+
+    const issues = validateRecords([record], checkpoint).join(' ');
+
+    expect(issues).toMatch(/another conversation/i);
+    expect(issues).toMatch(/non-sequential message indexes/i);
+  });
+
+  it('rejects discovered conversations without exactly one checkpoint status', () => {
+    const checkpoint = completeCheckpoint();
+    checkpoint.completed = [];
+
+    const issues = validateRecords([], checkpoint).join(' ');
+
+    expect(issues).toMatch(/exactly one checkpoint status/i);
+  });
+
+  it('counts named attachments even when the UI exposes no downloadable URL', () => {
+    const checkpoint = completeCheckpoint();
+    const record = fixtureRawConversation();
+    for (const message of record.messages) {
+      message.attachment_urls = [];
+      message.attachment_names = [];
+    }
+    record.messages[0]!.attachment_names = ['photo.jpg'];
+
+    const summary = buildRunSummary(checkpoint, [record], '2025-01-01T12:00:00.000Z', 'facebook');
+
+    expect(summary.attachments_found).toBe(1);
   });
 });

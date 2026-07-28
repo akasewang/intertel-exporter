@@ -8,17 +8,26 @@ export function sha256(value: string): string {
 export function fallbackConversationId(
   record: Pick<
     DiscoveredConversation,
-    'href' | 'stableAttributes' | 'contactName' | 'channelHint' | 'occurrence'
+    'href' | 'stableAttributes' | 'contactName' | 'previewText' | 'channelHint' | 'occurrence'
   >,
 ): string {
   const name = (record.contactName ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const preview = (record.previewText ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const globalPosition =
+    record.stableAttributes['aria-posinset'] ??
+    record.stableAttributes['data-row-index'] ??
+    record.stableAttributes['data-index'] ??
+    record.stableAttributes['layout-position'] ??
+    '';
   const signature = name
     ? [
         record.href ?? '',
         record.stableAttributes['data-contact-id'] ?? '',
         name,
         record.channelHint ?? '',
-        String(record.occurrence),
+        ...(globalPosition
+          ? ['position', globalPosition]
+          : ['preview', preview, 'occurrence', String(record.occurrence)]),
       ]
     : [record.href ?? '', record.stableAttributes, record.channelHint ?? ''];
   return `fallback-${sha256(JSON.stringify(signature)).slice(0, 24)}`;

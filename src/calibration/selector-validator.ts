@@ -38,6 +38,21 @@ async function requireVisibleCriticalLocator(
   throw new Error(`Critical selector no longer matches a visible element: ${key}`);
 }
 
+async function reportsEmptyList(list: Locator): Promise<boolean> {
+  for (const attribute of [
+    'aria-rowcount',
+    'aria-setsize',
+    'data-total',
+    'data-total-count',
+    'data-row-count',
+    'data-item-count',
+  ]) {
+    const value = (await list.getAttribute(attribute))?.trim();
+    if (value !== undefined && value !== null && /^0+$/.test(value)) return true;
+  }
+  return false;
+}
+
 export async function validateCriticalSelectors(
   page: Page,
   selectors: SelectorConfig,
@@ -48,11 +63,19 @@ export async function validateCriticalSelectors(
 
   const conversationList = await requireVisibleCriticalLocator(page, selectors, 'conversationList');
   results.conversationList = conversationList.count;
-  const conversationCard = await requireVisibleCriticalLocator(
-    conversationList.locator.first(),
-    selectors,
-    'conversationCard',
-  );
+  const list = conversationList.locator.first();
+  let conversationCard: { locator: Locator; count: number };
+  try {
+    conversationCard = await requireVisibleCriticalLocator(list, selectors, 'conversationCard');
+  } catch (error) {
+    if (!(await reportsEmptyList(list))) throw error;
+    results.conversationCard = 0;
+    results.conversationTitle = 0;
+    results.messageHistory = 0;
+    results.messageRow = 0;
+    results.messageText = 0;
+    return results;
+  }
   results.conversationCard = conversationCard.count;
 
   const conversationTitle = await requireVisibleCriticalLocator(

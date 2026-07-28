@@ -7,16 +7,19 @@ export async function exportJson(
   rawRecords: RawConversation[],
   summary: RunSummary,
 ): Promise<void> {
-  await Promise.all([
-    atomicWriteJson(
-      path.join(outputDirectory, 'intertel-raw.json'),
-      {
-        exported_at: new Date().toISOString(),
-        conversations: rawRecords,
-      },
-      false,
-      true,
-    ),
-    atomicWriteJson(path.join(outputDirectory, 'intertel-run-summary.json'), summary, false, true),
-  ]);
+  await atomicWriteJson(
+    path.join(outputDirectory, 'intertel-raw.json'),
+    {
+      exported_at: new Date().toISOString(),
+      conversations: rawRecords,
+    },
+    false,
+    true,
+  );
+  await atomicWriteJson(
+    path.join(outputDirectory, 'intertel-run-summary.json'),
+    summary,
+    false,
+    true,
+  );
 }
